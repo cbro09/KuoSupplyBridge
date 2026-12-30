@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>KuoSupplyBridge</AssemblyName>
+    <RootNamespace>KuoSupplyBridge</RootNamespace>
+    <Version>0.1.1</Version>
+    <Description>Server-only thin C# bridge hooking KUO: Standalone wars and sieges into PZA's Supply Lines EconomyApi.</Description>
+  </PropertyGroup>
+
+  <Target Name="CheckMeitouDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(MeitouDir)/MeitouClient.dll')"
+           Text="No MeitouClient assemblies found at '$(MeitouDir)'. Pass -p:MeitouDir=&lt;dir&gt; or set MEITOU_GAME_DIR." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="MeitouClient" HintPath="$(MeitouDir)/MeitouClient.dll" Private="false" />
+    <Reference Include="Meitou.Simulation" HintPath="$(MeitouDir)/Meitou.Simulation.dll" Private="false" />
+    <Reference Include="Meitou.Data" HintPath="$(MeitouDir)/Meitou.Data.dll" Private="false" />
+    <Reference Include="Meitou.Core" HintPath="$(MeitouDir)/Meitou.Core.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(MeitouDir)/0Harmony.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="meitou.json" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="KuoSupplyBridge.Tests" />
+  </ItemGroup>
+</Project>

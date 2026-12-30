@@ -1,0 +1,48 @@
+[h1]KuoSupplyBridge[/h1]
+[i]Server-only C# bridge hooking [b]KUO: Standalone[/b] wars & sieges into [b]PZA's Supply Lines[/b] EconomyApi.[/i]
+
+[hr][/hr]
+
+[h2]What It Does[/h2]
+Without a bridge, KUO: Standalone and PZA's Supply Lines run cleanly side by side, but KUO's marches, sieges, raids, and exhaustion happen invisibly to the Supply Lines economy. [b]KuoSupplyBridge[/b] links them cleanly with zero compile-time dependencies:
+
+[list]
+[*][b]March & raid mobilization:[/b] Deducts staging town treasury cats, food, and arms when KUO launches an assault or raid.
+[*][b]Active siege pressure:[/b] Sets Supply Lines' native [code]Besieged[/code] flag and drains food, arms, and medkits hourly while an army sits at a town's walls (safely tracks overlapping sieges).
+[*][b]Hourly road-risk decay:[/b] Decays [code]HostileBandsNear[/code] by 1/hour before active sieges re-bump hazard so frontier roads recover after wars end (automatically skipped if Dustlife is loaded).
+[*][b]Raid & conquest plunder:[/b] Calls Supply Lines' [code]ApplyRaidShock[/code] on winning raids and town conquests, spawning real road loot caravans back toward the raiders' nearest town.
+[*][b]Starvation → war exhaustion:[/b] Applies daily KUO attrition ([code]Warfare.AddLoss[/code]) to warring nations whose average Supply Lines [code]Fed[/code] drops below threshold (toggleable).
+[*][b]Supply-health army scaling:[/b] Optional Harmony postfix on [code]Warfare.Army[/code] clamping levy caps between [code]0.50x[/code] and [code]1.15x[/code] from a nation's food and prosperity health.
+[*][b]Supply Ledger integration:[/b] Publishes [code]kuo_march[/code], [code]kuo_raid[/code], [code]kuo_siege_drain[/code], [code]kuo_raid_plunder[/code], [code]kuo_town_taken[/code], and [code]kuo_famine_attrition[/code] into [b]Shift+U[/b].
+[/list]
+
+[h2]Requirements & Compatibility[/h2]
+[list]
+[*][b]MeitouClient v0.56.0+[/b] (built against [b]v0.59.2[/b], .NET 11, API 11). Does nothing in vanilla Kenshi.
+[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173]KUO: Standalone[/url][/b] (by BeatTheCount)
+[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634]PZA's Supply Lines[/url][/b] (by PZA)
+[*][b]Server-only ([code]"serverOnly": true[/code]):[/b] Runs on solo saves, listen hosts, and dedicated servers. On multiplayer servers, connecting clients do [b]not[/b] need to install or update it — it is excluded from the client parity hash.
+[*][b]Graceful degradation:[/b] Zero hard dependencies. If either mod is missing or updates an internal signature, the bridge fails closed without crashing your save.
+[*][b]Save safe:[/b] Uses [code]IModSaveData[/code] (format v2) so reloads never double-charge mobilization or daily attrition.
+[/list]
+
+[h2]Install[/h2]
+[list]
+[*][b]Solo / Listen Host / Workshop:[/b] Subscribe and enable [b]KuoSupplyBridge[/b] in the Meitou launcher.
+[*][b]Dedicated Server:[/b] Drop [code]KuoSupplyBridge.dll[/code] and [code]meitou.json[/code] into [code]/data/plugins/KuoSupplyBridge/[/code] (no [code]mods.cfg[/code] entry needed).
+[/list]
+
+[h2]Console Commands & Settings[/h2]
+Every toggle and tuning knob is exposed under [b]Settings → Mods[/b] with [code]Server = true[/code] (live-editable by server host/admins). Verify links anytime via console or RCON:
+[code]
+kuobridge test-link
+kuobridge status
+[/code]
+
+[h2]Credits & Source[/h2]
+[list]
+[*]KUO: Standalone by [b]BeatTheCount[/b]
+[*]PZA's Supply Lines by [b]PZA[/b]
+[*]Built on [b]MeitouClient[/b] (VlcekM & contributors)
+[*]Source code & issue tracker (GPL-3.0-or-later): [url=https://github.com/cbro09/KuoSupplyBridge]github.com/cbro09/KuoSupplyBridge[/url]
+[/list]

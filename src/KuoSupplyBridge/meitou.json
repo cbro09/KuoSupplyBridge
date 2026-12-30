@@ -1,0 +1,9 @@
+{
+  "id": "cb.kuosupplybridge",
+  "version": "0.1.1",
+  "apiVersion": 11,
+  "serverOnly": true,
+  "gameVersion": ">=0.56.0",
+  "assemblies": ["KuoSupplyBridge.dll"],
+  "entry": "KuoSupplyBridge.KuoSupplyBridgeMod"
+}

@@ -1,0 +1,378 @@
+using System.Collections;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using KuoSupplyBridge.Core;
+using Meitou.Simulation.Population;
+
+namespace KuoSupplyBridge.Adapters;
+
+/// <summary>
+/// Zero-compile-dependency reflection adapter for KUO: Standalone (<c>KuoLivingWorld</c>).
+/// Resolves <c>PoliticsSystem.Current</c>, <c>Warfare.Assaults</c>, <c>Warfare.Ledger</c>, <c>Warfare.RaidsWon</c>,
+/// <c>Warfare.Plundered</c>, and maps KUO town records to Supply Lines <c>"town:{InstanceId}"</c> node ids.
+/// </summary>
+public sealed class KuoReflectionSource : IKuoSource
+{
+    const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+    const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+
+    readonly PopulationData _population;
+    readonly Func<string, string?> _findNodeByName;
+    readonly Action<string> _log;
+
+    Type? _politicsType;
+    FieldInfo? _currentField;
+    FieldInfo? _warField;
+    FieldInfo? _chronicleField;
+    PropertyInfo? _factsProp;
+    PropertyInfo? _gameProp;
+
+    PropertyInfo? _assaultsProp;
+    PropertyInfo? _ledgerProp;
+    PropertyInfo? _raidsWonProp;
+    MethodInfo? _plunderedMethod;
+    MethodInfo? _atWarAnyMethod;
+    MethodInfo? _addLossMethod;
+    MethodInfo? _siteOfMethod;
+    MethodInfo? _townMethod;
+    PropertyInfo? _nationsByKeyProp;
+
+    bool _triedBind;
+    bool _bound;
+    string _status = "not bound";
+
+    public bool IsBound => _bound;
+    public bool IsActive => _bound && CurrentPolitics() != null;
+    public string StatusText => _status;
+
+    public KuoReflectionSource(PopulationData population, Func<string, string?> findNodeByName, Action<string> log)
+    {
+        _population = population;
+        _findNodeByName = findNodeByName;
+        _log = log;
+    }
+
+    public bool TryBind()
+    {
+        if (_bound) return true;
+        if (_triedBind) return false;
+        _triedBind = true;
+
+        try
+        {
+            var asm = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "KuoLivingWorld", StringComparison.Ordinal));
+            if (asm == null)
+            {
+                _status = "KuoLivingWorld assembly not loaded";
+                return false;
+            }
+
+            _politicsType = asm.GetType("KuoLivingWorld.PoliticsSystem");
+            if (_politicsType == null)
+            {
+                _status = "PoliticsSystem type not found";
+                return false;
+            }
+
+            _currentField = _politicsType.GetField("Current", AnyStatic);
+            _warField = _politicsType.GetField("War", AnyInstance);
+            _chronicleField = _politicsType.GetField("Chronicle", AnyInstance);
+            _factsProp = _politicsType.GetProperty("FactsNow", AnyInstance);
+            _gameProp = _politicsType.GetProperty("Game", AnyInstance);
+
+            var warType = asm.GetType("KuoLivingWorld.Warfare");
+            var chronicleType = asm.GetType("KuoLivingWorld.Chronicle");
+            var factsType = asm.GetType("KuoLivingWorld.Facts");
+
+            if (_currentField == null || _warField == null || _chronicleField == null || warType == null || chronicleType == null)
+            {
+                _status = "required KUO members missing";
+                return false;
+            }
+
+            _assaultsProp = warType.GetProperty("Assaults", AnyInstance);
+            _ledgerProp = warType.GetProperty("Ledger", AnyInstance);
+            _raidsWonProp = warType.GetProperty("RaidsWon", AnyInstance);
+            _plunderedMethod = warType.GetMethod("Plundered", AnyInstance, [typeof(string)]);
+            _atWarAnyMethod = warType.GetMethod("AtWarAny", AnyInstance, [typeof(string)]);
+            _addLossMethod = warType.GetMethods(AnyInstance).FirstOrDefault(m =>
+                m.Name == "AddLoss" &&
+                m.ReturnType == typeof(double) &&
+                m.GetParameters() is { Length: 3 } ps &&
+                ps[1].ParameterType == typeof(string) &&
+                ps[2].ParameterType == typeof(double));
+            _siteOfMethod = chronicleType.GetMethod("SiteOf", AnyInstance, [typeof(string)]);
+            _townMethod = chronicleType.GetMethod("Town", AnyInstance, [typeof(int)]);
+            _nationsByKeyProp = factsType?.GetProperty("NationsByKey", AnyInstance);
+
+            if (_assaultsProp == null || _ledgerProp == null)
+            {
+                _status = "Warfare.Assaults or Warfare.Ledger missing";
+                return false;
+            }
+
+            _bound = true;
+            _status = _gameProp != null && _atWarAnyMethod != null && _addLossMethod != null
+                ? "linked to KuoLivingWorld.PoliticsSystem (with attrition)"
+                : "linked to KuoLivingWorld.PoliticsSystem";
+            _log(_status);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _status = $"bind failed: {ex.GetType().Name}: {ex.Message}";
+            _log(_status);
+            return false;
+        }
+    }
+
+    public void RetryBind()
+    {
+        if (!_bound) _triedBind = false;
+    }
+
+    object? CurrentPolitics() => _currentField?.GetValue(null);
+    object? CurrentWar() => CurrentPolitics() is { } p ? _warField?.GetValue(p) : null;
+    object? CurrentChronicle() => CurrentPolitics() is { } p ? _chronicleField?.GetValue(p) : null;
+
+    public IReadOnlyList<AssaultSnapshot> GetAssaults()
+    {
+        var list = new List<AssaultSnapshot>();
+        if (!_bound || CurrentWar() is not { } war || _assaultsProp?.GetValue(war) is not IEnumerable items)
+            return list;
+
+        var chronicle = CurrentChronicle();
+        foreach (var a in items)
+        {
+            if (a == null) continue;
+            string townRec = ReadString(a, "Town");
+            string stagingRec = ReadString(a, "Staging");
+            byte kindRaw = ReadByte(a, "Kind");
+            var kind = kindRaw <= 3 ? (BridgeOpKind)kindRaw : BridgeOpKind.Siege;
+
+            list.Add(new AssaultSnapshot(
+                Nation: ReadString(a, "Nation"),
+                Faction: ReadString(a, "Faction"),
+                Id: ReadInt(a, "Id"),
+                TownRecordId: townRec,
+                TownNodeId: ResolveNodeId(chronicle, townRec),
+                EnemyNation: ReadString(a, "Enemy"),
+                StartDay: ReadInt(a, "StartDay"),
+                StartHours: ReadDouble(a, "StartHours"),
+                AtTarget: ReadDouble(a, "AtTarget", -1.0),
+                Kind: kind,
+                Forces: ReadInt(a, "Forces"),
+                Men: ReadInt(a, "Men"),
+                StagingRecordId: stagingRec,
+                StagingNodeId: ResolveNodeId(chronicle, stagingRec)));
+        }
+        return list;
+    }
+
+    public IReadOnlyList<LedgerEntry> GetLedger()
+    {
+        var list = new List<LedgerEntry>();
+        if (!_bound || CurrentWar() is not { } war || _ledgerProp?.GetValue(war) is not IEnumerable items)
+            return list;
+
+        foreach (var row in items)
+        {
+            if (row == null) continue;
+            if (row is ITuple tuple && tuple.Length >= 5)
+            {
+                list.Add(new LedgerEntry(
+                    Day: ToInt(tuple[0]),
+                    TownRecordId: tuple[1]?.ToString() ?? "",
+                    FromNation: tuple[2]?.ToString() ?? "",
+                    ToNation: tuple[3]?.ToString() ?? "",
+                    IsAssault: tuple[4] is true));
+            }
+        }
+        return list;
+    }
+
+    public int GetRaidsWon()
+    {
+        if (!_bound || CurrentWar() is not { } war || _raidsWonProp == null) return 0;
+        return ToInt(_raidsWonProp.GetValue(war));
+    }
+
+    public bool IsTownPlundered(string townRecordId)
+    {
+        if (!_bound || string.IsNullOrEmpty(townRecordId) || CurrentWar() is not { } war || _plunderedMethod == null)
+            return false;
+        return _plunderedMethod.Invoke(war, [townRecordId]) is true;
+    }
+
+    public IReadOnlySet<string> GetFactionsForNation(string nationKey)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (!_bound || string.IsNullOrEmpty(nationKey) || CurrentPolitics() is not { } p) return set;
+
+        var facts = _factsProp?.GetValue(p);
+        if (facts == null || _nationsByKeyProp?.GetValue(facts) is not IDictionary dict) return set;
+
+        if (!dict.Contains(nationKey) || dict[nationKey] is not { } nationFact) return set;
+        var factionsProp = nationFact.GetType().GetProperty("Factions", AnyInstance);
+        if (factionsProp?.GetValue(nationFact) is not IEnumerable facs) return set;
+
+        foreach (var f in facs)
+        {
+            if (f is string s && !string.IsNullOrEmpty(s))
+                set.Add(s);
+        }
+        return set;
+    }
+
+    public IReadOnlyList<string> GetWarringNations()
+    {
+        var list = new List<string>();
+        if (!_bound || _atWarAnyMethod == null || CurrentPolitics() is not { } p || CurrentWar() is not { } war)
+            return list;
+
+        var facts = _factsProp?.GetValue(p);
+        if (facts == null || _nationsByKeyProp?.GetValue(facts) is not IDictionary dict)
+            return list;
+
+        foreach (var key in dict.Keys)
+        {
+            if (key is not string nationKey || nationKey.Length == 0) continue;
+            try
+            {
+                if (_atWarAnyMethod.Invoke(war, [nationKey]) is true)
+                    list.Add(nationKey);
+            }
+            catch (Exception) { }
+        }
+        return list;
+    }
+
+    public double ApplyNationAttrition(string nationKey, double men)
+    {
+        if (!_bound || string.IsNullOrEmpty(nationKey) || !(men > 0) || !double.IsFinite(men)) return 0;
+        if (_gameProp == null || _addLossMethod == null || CurrentPolitics() is not { } p || CurrentWar() is not { } war)
+            return 0;
+
+        var game = _gameProp.GetValue(p);
+        if (game == null) return 0;
+
+        var res = _addLossMethod.Invoke(war, [game, nationKey, men]);
+        return res is double d && double.IsFinite(d) && d > 0 ? d : 0;
+    }
+
+    string ResolveNodeId(object? chronicle, string townRecordId)
+    {
+        if (string.IsNullOrEmpty(townRecordId) || chronicle == null || _siteOfMethod == null) return "";
+        int siteIdx = ToInt(_siteOfMethod.Invoke(chronicle, [townRecordId]), -1);
+        if (siteIdx >= 0 && siteIdx < _population.Sites.Count)
+        {
+            string instanceId = _population.Sites[siteIdx].InstanceId;
+            if (!string.IsNullOrWhiteSpace(instanceId))
+                return $"town:{instanceId}";
+        }
+
+        // Display-name fallback if InstanceId was unavailable
+        if (siteIdx >= 0 && _townMethod != null)
+        {
+            var townFact = _townMethod.Invoke(chronicle, [siteIdx]);
+            string name = townFact != null ? ReadString(townFact, "Name") : "";
+            if (!string.IsNullOrEmpty(name))
+                return _findNodeByName(name) ?? "";
+        }
+        return "";
+    }
+
+    /// <summary>
+    /// Installs an optional Harmony postfix on <c>KuoLivingWorld.Warfare.Army(IPolitics, string, Options)</c>
+    /// so army levy caps follow Supply Lines nation health. Fails closed if KUO is missing or changes signature.
+    /// </summary>
+    public static bool TryInstallArmyPatch(Harmony harmony, Func<string, double> multiplierForNation, Action<string> log)
+    {
+        try
+        {
+            var asm = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "KuoLivingWorld", StringComparison.Ordinal));
+            var warType = asm?.GetType("KuoLivingWorld.Warfare");
+            var armyMethod = warType?.GetMethods(AnyInstance)
+                .FirstOrDefault(m => m.Name == "Army" && m.ReturnType == typeof(int) && m.GetParameters().Length == 3);
+            if (armyMethod == null)
+            {
+                log("army supply scaling patch skipped (Warfare.Army not found)");
+                return false;
+            }
+
+            ArmyPatchState.MultiplierForNation = multiplierForNation;
+            var postfix = new HarmonyMethod(typeof(ArmyPatchState), nameof(ArmyPatchState.ArmyPostfix));
+            harmony.Patch(armyMethod, postfix: postfix);
+            log("installed optional Harmony postfix on KuoLivingWorld.Warfare.Army");
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            log($"army supply scaling patch skipped ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    static class ArmyPatchState
+    {
+        internal static Func<string, double>? MultiplierForNation;
+
+        internal static void ArmyPostfix(string nation, ref int __result)
+        {
+            if (__result <= 0 || MultiplierForNation is not { } fn) return;
+            double mult = fn(nation);
+            if (!double.IsFinite(mult) || Math.Abs(mult - 1.0) < 0.001) return;
+            __result = Math.Max(1, (int)Math.Round(__result * mult));
+        }
+    }
+
+    static string ReadString(object o, string name)
+    {
+        var t = o.GetType();
+        var v = t.GetField(name, AnyInstance)?.GetValue(o) ?? t.GetProperty(name, AnyInstance)?.GetValue(o);
+        return v as string ?? "";
+    }
+
+    static int ReadInt(object o, string name)
+    {
+        var t = o.GetType();
+        var v = t.GetField(name, AnyInstance)?.GetValue(o) ?? t.GetProperty(name, AnyInstance)?.GetValue(o);
+        return ToInt(v);
+    }
+
+    static byte ReadByte(object o, string name)
+    {
+        var t = o.GetType();
+        var v = t.GetField(name, AnyInstance)?.GetValue(o) ?? t.GetProperty(name, AnyInstance)?.GetValue(o);
+        return v switch
+        {
+            byte b => b,
+            Enum e => Convert.ToByte(e),
+            int i => (byte)i,
+            _ => 0,
+        };
+    }
+
+    static double ReadDouble(object o, string name, double fallback = 0)
+    {
+        var t = o.GetType();
+        var v = t.GetField(name, AnyInstance)?.GetValue(o) ?? t.GetProperty(name, AnyInstance)?.GetValue(o);
+        return v switch
+        {
+            double d when double.IsFinite(d) => d,
+            float f when float.IsFinite(f) => f,
+            int i => i,
+            _ => fallback,
+        };
+    }
+
+    static int ToInt(object? v, int fallback = 0) => v switch
+    {
+        int i => i,
+        long l => (int)Math.Clamp(l, int.MinValue, int.MaxValue),
+        _ => fallback,
+    };
+}

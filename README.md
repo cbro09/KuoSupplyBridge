@@ -13,13 +13,33 @@ Thin, zero-compile-dependency **server-only** (`"serverOnly": true`, `"apiVersio
 - **Supply Ledger integration** — emits `kuo_march`, `kuo_raid`, `kuo_siege_drain`, `kuo_raid_plunder`, `kuo_town_taken`, and `kuo_famine_attrition` via `EconomyApi.RecordEvent`.
 - **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid counter, and last attrition day through `IModSaveData` (format v2, backward-compatible with v1) so reloads never double-charge mobilization or attrition.
 
-## Requirements
+## How It Plays (Example Scenario)
 
+Imagine you and your friends build a small **Fiefdom** outpost in the Border Zone with farms, smithies, and a few caravan traders.
+
+1. **The Spark:** Across the border, **KUO: Standalone** launches a Holy Nation offensive on **Squin**. As the army gathers at **Stack**, `KuoSupplyBridge` bills Stack's Supply Lines treasury, food, and arms, raises road danger on the approaches, and logs `kuo_march` in your Supply Ledger (`Shift+U`).
+2. **The Siege:** Once the paladins arrive at Squin's gates, the bridge flips Squin's native `Besieged` flag in Supply Lines and drains food, arms, and medkits every hour of the siege. If you run **The Wasteland Remembers**, bars automatically start buzzing about the siege too.
+3. **Your Move — Profit or Sabotage:**
+   - **War Profiteers:** Squin's food shelves thin out and Supply Lines drives local shortage prices up toward **2.20×**. While wary NPC caravans hang back from the dangerous roads, you send your **Fiefdom traders** straight in to sell at peak markup — draining Squin's treasury while literally keeping its garrison fed enough to hold out.
+   - **Economic Guerrillas:** Instead of fighting 60 paladins head-on, your squad hits Holy Nation farms and intercepts their Supply Lines food caravans. As Stack and Bad Teeth go hungry, `KuoSupplyBridge` shrinks the Holy Nation's next KUO army levy cap down toward **0.50×** and ticks daily starvation war exhaustion (`Warfare.AddLoss`), tipping their war posture toward the defensive or a truce — while well-fed Squin rallies up to **1.15×**.
+4. **The Aftermath Heist:** When a KUO raid sacks a town, `KuoSupplyBridge` triggers Supply Lines' `ApplyRaidShock`, sending a real physical **loot caravan** hauling half the plunder back toward the raiders' nearest town on the World Map (`M`) — ready to be tracked down and ambushed. Once the fighting ends, frontier road danger decays back to normal hour by hour.
+
+## Mods It Works With & Compatibility
+
+### Core Bridged Mods
 - **MeitouClient v0.56.0+** (built against **v0.59.2**, .NET 11, API 11). Does nothing in vanilla Kenshi.
-- **KUO: Standalone** (`KuoLivingWorld`) by BeatTheCount
-- **PZA's Supply Lines** (`SupplyLines.Meitou`, `EconomyApi` v4) by PZA
+- **[KUO: Standalone](https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173)** (`KuoLivingWorld`) by BeatTheCount — source of wars, sieges, raids, conquests, and army levy caps.
+- **[PZA's Supply Lines](https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634)** (`SupplyLines.Meitou`, `EconomyApi` v4) by PZA — town stockpiles, treasuries, dynamic prices, road risk, loot caravans, and the `Shift+U` Supply Ledger.
 
-Zero hard dependencies are declared in `meitou.json` — if either mod is absent or changes internal signatures, `KuoSupplyBridge` fails closed without crashing your save or server.
+### Great Synergies (Zero Extra Setup)
+- **[Fiefdom](https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260)** — Supply Lines natively links with Fiefdom (`FiefdomLink` / `FiefdomTowns`), so your outpost's caravan traders automatically sell at war-shortage prices, refill besieged towns' stockpiles, and draw from their treasuries.
+- **[The Wasteland Remembers](https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189)** — Supply Lines natively forwards `siege_began`, `siege_lifted`, and `town_raided` to TWR (`WastelandLink`), turning KUO wars driven through the bridge into bar talk and town news automatically.
+
+### Broad Modpack Compatibility
+- **Server-only & zero parity impact:** Marked `"serverOnly": true` (`apiVersion: 11`) — works in solo saves, listen hosts, and dedicated servers. On multiplayer servers, joining clients do **not** need it installed.
+- **Zero FCS / data edits:** Touches no `.mod` records, assets, UI, or shaders, so it plays cleanly alongside FCS gear/animation packs, UI/shader mods (e.g. NUE, Item Markers, TimeLight), physics mods (LEAF, Sashimono), and QoL mods.
+- **Dustlife-aware:** Automatically skips its own hourly road-risk decay if a `Dustlife*` assembly is loaded so road danger never double-decays.
+- **Fail-closed:** Zero hard dependencies are declared in `meitou.json` — if either KUO or Supply Lines is absent or changes internal signatures, `KuoSupplyBridge` degrades gracefully without crashing your save or server.
 
 ## Install
 

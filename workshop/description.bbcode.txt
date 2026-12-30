@@ -16,11 +16,23 @@ Without a bridge, KUO: Standalone and PZA's Supply Lines run cleanly side by sid
 [*][b]Supply Ledger integration:[/b] Publishes [code]kuo_march[/code], [code]kuo_raid[/code], [code]kuo_siege_drain[/code], [code]kuo_raid_plunder[/code], [code]kuo_town_taken[/code], and [code]kuo_famine_attrition[/code] into [b]Shift+U[/b].
 [/list]
 
-[h2]Requirements & Compatibility[/h2]
+[h2]How It Plays (Example Scenario)[/h2]
+Say you and your friends build a [b]Fiefdom[/b] outpost in the Border Zone with farms, smithies, and a few caravan traders.
 [list]
-[*][b]MeitouClient v0.56.0+[/b] (built against [b]v0.59.2[/b], .NET 11, API 11). Does nothing in vanilla Kenshi.
-[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173]KUO: Standalone[/url][/b] (by BeatTheCount)
-[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634]PZA's Supply Lines[/url][/b] (by PZA)
+[*][b]The Spark:[/b] [b]KUO: Standalone[/b] sends a Holy Nation army from [b]Stack[/b] to besiege [b]Squin[/b]. KuoSupplyBridge bills Stack's Supply Lines treasury, food, and arms, marks the border roads dangerous, and logs [code]kuo_march[/code] in [b]Shift+U[/b].
+[*][b]The Siege:[/b] When the paladins reach Squin's gates, Squin flips to [code]Besieged[/code] and loses food, arms, and medkits every hour — and [b]The Wasteland Remembers[/b] starts turning the siege into bar talk.
+[*][b]Profit or Sabotage:[/b] Send your [b]Fiefdom traders[/b] into Squin to sell into war-shortage prices (up to [b]2.20x[/b]) and keep the defenders fed — OR ambush Holy Nation food caravans so Stack starves, shrinking KUO's next Holy Nation army toward [b]0.50x[/b] and ticking daily starvation war exhaustion.
+[*][b]The Aftermath Heist:[/b] When a KUO raid sacks a town, Supply Lines spawns a real loot caravan carrying half the plunder back toward the raiders' nearest town on the World Map ([b]M[/b]). Once the fighting stops, road danger decays back to normal hour by hour.
+[/list]
+
+[h2]Mods It Works With & Compatibility[/h2]
+[list]
+[*][b]Core — MeitouClient v0.56.0+[/b] (built against [b]v0.59.2[/b], .NET 11, API 11). Does nothing in vanilla Kenshi.
+[*][b]Core — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173]KUO: Standalone[/url][/b] (by BeatTheCount)
+[*][b]Core — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634]PZA's Supply Lines[/url][/b] (by PZA)
+[*][b]Synergy — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260]Fiefdom[/url]:[/b] Supply Lines natively links with Fiefdom, so your outpost traders sell straight into war shortages and town treasuries.
+[*][b]Synergy — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189]The Wasteland Remembers[/url]:[/b] Supply Lines natively forwards [code]siege_began[/code], [code]siege_lifted[/code], and [code]town_raided[/code] into TWR bar talk and news.
+[*][b]Broad compatibility:[/b] Zero FCS/record edits, no UI or shader hooks — safe alongside gear/animation packs, UI/shader mods (NUE, Item Markers, TimeLight), LEAF/Sashimono, and QoL mods. Auto-skips road-risk decay if Dustlife is loaded.
 [*][b]Server-only ([code]"serverOnly": true[/code]):[/b] Runs on solo saves, listen hosts, and dedicated servers. On multiplayer servers, connecting clients do [b]not[/b] need to install or update it — it is excluded from the client parity hash.
 [*][b]Graceful degradation:[/b] Zero hard dependencies. If either mod is missing or updates an internal signature, the bridge fails closed without crashing your save.
 [*][b]Save safe:[/b] Uses [code]IModSaveData[/code] (format v2) so reloads never double-charge mobilization or daily attrition.

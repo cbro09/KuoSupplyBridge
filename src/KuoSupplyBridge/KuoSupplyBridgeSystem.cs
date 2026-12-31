@@ -18,18 +18,27 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
     readonly SupplyLinesReflectionSink _supply;
     readonly KuoReflectionSource _kuo;
     readonly BridgeEngine _engine;
+    readonly Func<bool>? _ensureArmyPatch;
 
     double _lastHour = double.NaN;
     int _lastSummaryDay = -1;
+    bool _loggedBindSummary;
+    bool _loggedUnboundOnce;
+    bool _triedLateArmyPatch;
 
     public BridgeEngine Engine => _engine;
     public KuoReflectionSource Kuo => _kuo;
     public SupplyLinesReflectionSink Supply => _supply;
 
-    public KuoSupplyBridgeSystem(PopulationData population, BridgeSettings settings, Action<string> log)
+    public KuoSupplyBridgeSystem(
+        PopulationData? population,
+        BridgeSettings settings,
+        Action<string> log,
+        Func<bool>? ensureArmyPatch = null)
     {
         _settings = settings;
         _log = log;
+        _ensureArmyPatch = ensureArmyPatch;
         _supply = new SupplyLinesReflectionSink(log);
         _kuo = new KuoReflectionSource(population, _supply.FindNodeByName, log);
         _engine = new BridgeEngine(_kuo, _supply, log);
@@ -48,8 +57,12 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         {
             _lastHour = Math.Floor(hours);
             _supply.RetryBind();
+            _supply.TryBind();
             _kuo.RetryBind();
+            _kuo.TryBind();
+            TryEnsureLateArmyPatch();
             _engine.StepHour(BridgeConfigSnapshot.From(_settings), 1, currentDay);
+            LogBindSummaryIfReady(isFirstTick: true);
             return;
         }
 
@@ -59,8 +72,12 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _lastHour = Math.Floor(hours);
 
         _supply.RetryBind();
+        _supply.TryBind();
         _kuo.RetryBind();
+        _kuo.TryBind();
+        TryEnsureLateArmyPatch();
         _engine.StepHour(BridgeConfigSnapshot.From(_settings), elapsed, currentDay);
+        LogBindSummaryIfReady(isFirstTick: false);
 
         int day = currentDay;
         if (_settings.DailyLog && day != _lastSummaryDay)
@@ -70,11 +87,53 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         }
     }
 
+    internal void TryEnsureLateArmyPatch()
+    {
+        if (KuoReflectionSource.IsArmyPatchInstalled || _triedLateArmyPatch || !_kuo.IsBound) return;
+        _triedLateArmyPatch = true;
+        _ensureArmyPatch?.Invoke();
+    }
+
+    internal void LogBindSummaryIfReady(bool isFirstTick)
+    {
+        if (_loggedBindSummary) return;
+
+        if (_kuo.IsBound && _supply.IsBound)
+        {
+            _loggedBindSummary = true;
+            _log($"bridge link ready: {FormatLinkStatus()}");
+        }
+        else if (isFirstTick && !_loggedUnboundOnce)
+        {
+            _loggedUnboundOnce = true;
+            _log($"bridge link pending: {FormatLinkStatus()}");
+        }
+    }
+
+    public string FormatLinkStatus() =>
+        $"KUO: {_kuo.StatusText} (active={_kuo.IsActive}) | " +
+        $"SupplyLines: {_supply.StatusText} (active={_supply.IsActive}, deep={_supply.HasDeepWorldHooks}) | " +
+        $"armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
+
+    public string TestLinkReport()
+    {
+        _kuo.RetryBind();
+        _kuo.TryBind();
+        _supply.RetryBind();
+        _supply.TryBind();
+        if (!KuoReflectionSource.IsArmyPatchInstalled && _kuo.IsBound)
+        {
+            _triedLateArmyPatch = false;
+            TryEnsureLateArmyPatch();
+        }
+        return FormatLinkStatus();
+    }
+
     public double ArmyMultiplier(string nationKey) =>
         _engine.ComputeArmyMultiplier(BridgeConfigSnapshot.From(_settings), nationKey);
 
     public string StatusReport() =>
-        $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText}";
+        $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText} (deep={_supply.HasDeepWorldHooks}) | armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
 
     public void Write(Stream stream) => _engine.Write(stream);
     public void Read(Stream stream) => _engine.Read(stream);

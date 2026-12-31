@@ -12,5 +12,10 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/KuoSupplyBridge/KuoSupplyBridge.csproj" />
+    <Reference Include="0Harmony" HintPath="$(MeitouDir)/0Harmony.dll" />
+    <Reference Include="MeitouClient" HintPath="$(MeitouDir)/MeitouClient.dll" />
+    <Reference Include="Meitou.Simulation" HintPath="$(MeitouDir)/Meitou.Simulation.dll" />
+    <Reference Include="Meitou.Data" HintPath="$(MeitouDir)/Meitou.Data.dll" />
+    <Reference Include="Meitou.Core" HintPath="$(MeitouDir)/Meitou.Core.dll" />
   </ItemGroup>
 </Project>

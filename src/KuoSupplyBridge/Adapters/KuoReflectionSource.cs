@@ -17,9 +17,12 @@ public sealed class KuoReflectionSource : IKuoSource
     const BindingFlags AnyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
     const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
-    readonly PopulationData _population;
+    readonly PopulationData? _population;
     readonly Func<string, string?> _findNodeByName;
     readonly Action<string> _log;
+
+    static volatile bool s_armyPatchInstalled;
+    public static bool IsArmyPatchInstalled => s_armyPatchInstalled;
 
     Type? _politicsType;
     FieldInfo? _currentField;
@@ -48,7 +51,7 @@ public sealed class KuoReflectionSource : IKuoSource
     public bool IsActive => _bound && CurrentPolitics() != null;
     public string StatusText => _status;
 
-    public KuoReflectionSource(PopulationData population, Func<string, string?> findNodeByName, Action<string> log)
+    public KuoReflectionSource(PopulationData? population, Func<string, string?> findNodeByName, Action<string> log)
     {
         _population = population;
         _findNodeByName = findNodeByName;
@@ -298,7 +301,7 @@ public sealed class KuoReflectionSource : IKuoSource
     {
         if (string.IsNullOrEmpty(townRecordId) || chronicle == null || _siteOfMethod == null) return "";
         int siteIdx = ToInt(_siteOfMethod.Invoke(chronicle, [townRecordId]), -1);
-        if (siteIdx >= 0 && siteIdx < _population.Sites.Count)
+        if (_population != null && siteIdx >= 0 && siteIdx < _population.Sites.Count)
         {
             string instanceId = _population.Sites[siteIdx].InstanceId;
             if (!string.IsNullOrWhiteSpace(instanceId))
@@ -319,14 +322,27 @@ public sealed class KuoReflectionSource : IKuoSource
     /// <summary>
     /// Installs an optional Harmony postfix on <c>KuoLivingWorld.Warfare.Army(IPolitics, string, Options)</c>
     /// so army levy caps follow Supply Lines nation health. Fails closed if KUO is missing or changes signature.
+    /// Idempotent — safe to retry on first world tick if KUO loaded after KuoSupplyBridge.
     /// </summary>
     public static bool TryInstallArmyPatch(Harmony harmony, Func<string, double> multiplierForNation, Action<string> log)
     {
+        if (s_armyPatchInstalled)
+        {
+            ArmyPatchState.MultiplierForNation = multiplierForNation;
+            return true;
+        }
+
         try
         {
             var asm = AppDomain.CurrentDomain.GetAssemblies()
                 .FirstOrDefault(a => string.Equals(a.GetName().Name, "KuoLivingWorld", StringComparison.Ordinal));
-            var warType = asm?.GetType("KuoLivingWorld.Warfare");
+            if (asm == null)
+            {
+                log("army supply scaling patch deferred (KuoLivingWorld assembly not loaded yet)");
+                return false;
+            }
+
+            var warType = asm.GetType("KuoLivingWorld.Warfare");
             var armyMethod = warType?.GetMethods(AnyInstance)
                 .FirstOrDefault(m => m.Name == "Army" && m.ReturnType == typeof(int) && m.GetParameters().Length == 3);
             if (armyMethod == null)
@@ -338,6 +354,7 @@ public sealed class KuoReflectionSource : IKuoSource
             ArmyPatchState.MultiplierForNation = multiplierForNation;
             var postfix = new HarmonyMethod(typeof(ArmyPatchState), nameof(ArmyPatchState.ArmyPostfix));
             harmony.Patch(armyMethod, postfix: postfix);
+            s_armyPatchInstalled = true;
             log("installed optional Harmony postfix on KuoLivingWorld.Warfare.Army");
             return true;
         }
@@ -348,7 +365,7 @@ public sealed class KuoReflectionSource : IKuoSource
         }
     }
 
-    static class ArmyPatchState
+    internal static class ArmyPatchState
     {
         internal static Func<string, double>? MultiplierForNation;
 

@@ -41,12 +41,14 @@ Say you and your friends build a [b]Fiefdom[/b] outpost in the Border Zone with 
 
 [h2]Install[/h2]
 [list]
-[*][b]Solo / Listen Host / Workshop:[/b] Subscribe and enable [b]KuoSupplyBridge[/b] in the Meitou launcher.
-[*][b]Dedicated Server:[/b] Drop [code]KuoSupplyBridge.dll[/code] and [code]meitou.json[/code] into [code]/data/plugins/KuoSupplyBridge/[/code] (no [code]mods.cfg[/code] entry needed).
+[*][b]Solo / Listen Host / Workshop:[/b] Subscribe and enable [b]KuoSupplyBridge[/b] in the Meitou launcher ([code]meitou.json[/code] declares [code]loadAfter[/code] for KUO: Standalone and Supply Lines).
+[*][b]Dedicated Server:[/b] Drop [code]KuoSupplyBridge.dll[/code] and [code]meitou.json[/code] into [code]<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/[/code] (e.g. [code]/home/container/data/plugins/KuoSupplyBridge/[/code] on Pelican — no [code]mods.cfg[/code] entry needed).
 [/list]
 
-[h2]Console Commands & Settings[/h2]
-Every toggle and tuning knob is exposed under [b]Settings → Mods[/b] with [code]Server = true[/code] (live-editable by server host/admins). Verify links anytime via console or RCON:
+[h2]Logs, Console Commands & Settings[/h2]
+Every toggle and tuning knob is exposed under [b]Settings → Mods[/b] with [code]Server = true[/code]. To pre-seed settings on a dedicated server, add a [code]"cb.kuosupplybridge"[/code] block under top-level [code]"modSettings"[/code] in [code]<MEITOU_DATA_DIR>/meitou.user.json[/code].
+
+On [b]dedicated servers[/b], verify the link by checking [code]data/logs/log.txt[/code] for the automatic one-time [code]bridge link ready:[/code] summary logged on first world tick (MeitouClient RCON / Admin Web UI does not dispatch mod console commands). On solo / listen-host saves (in-game tilde console) or headless [code]--control-port[/code], you can also run:
 [code]
 kuobridge test-link
 kuobridge status

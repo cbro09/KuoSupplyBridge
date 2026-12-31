@@ -1,3 +1,7 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using KuoSupplyBridge.Adapters;
 using KuoSupplyBridge.Core;
 using Xunit;
 
@@ -514,6 +518,95 @@ public sealed class BridgeEngineTests
         fromV2.StepHour(DefaultCfg(), 1, currentDay: 3);
         Assert.Empty(supply.Consumed);
         Assert.Equal(0, fromV2.Stats.AmbushDisruptions);
+    }
+
+    [Fact]
+    public void RetryBind_StatusReport_And_ConsoleCommand_Behavior()
+    {
+        var logs = new List<string>();
+        var settings = new BridgeSettings();
+        var sys = new KuoSupplyBridgeSystem(population: null, settings, logs.Add);
+
+        // Before binding, StatusReport reports initial status + deep flag + armyPatch flag.
+        var initialStatus = sys.StatusReport();
+        Assert.Contains("kuo=not bound", initialStatus);
+        Assert.Contains("supply=not bound (deep=False)", initialStatus);
+        Assert.Contains("armyPatch=", initialStatus);
+
+        // First TryBind attempts and records missing assemblies; RetryBind clears _triedBind so test-link re-checks.
+        Assert.False(sys.Kuo.TryBind());
+        Assert.Equal("KuoLivingWorld assembly not loaded", sys.Kuo.StatusText);
+        Assert.False(sys.Supply.TryBind());
+        Assert.Equal("SupplyLines.Meitou assembly not loaded", sys.Supply.StatusText);
+
+        // Verify RetryBind resets internal _triedBind flag cleanly without throwing.
+        sys.Kuo.RetryBind();
+        sys.Supply.RetryBind();
+        Assert.False(sys.Kuo.TryBind());
+        Assert.False(sys.Supply.TryBind());
+
+        // kuobridge test-link / status / null-world console command dispatch
+        Assert.Equal("KuoSupplyBridge: no world loaded yet.", KuoSupplyBridgeMod.ExecuteConsoleCommand(null, "status"));
+        var testLink = KuoSupplyBridgeMod.ExecuteConsoleCommand(sys, "test-link");
+        Assert.Contains("KUO: KuoLivingWorld assembly not loaded (active=False)", testLink);
+        Assert.Contains("SupplyLines: SupplyLines.Meitou assembly not loaded (active=False, deep=False)", testLink);
+        Assert.Contains("armyPatch=", testLink);
+
+        var statusOut = KuoSupplyBridgeMod.ExecuteConsoleCommand(sys, "status");
+        Assert.Equal(sys.StatusReport(), statusOut);
+
+        // First-tick pending bind summary logs once and does not spam on repeated ticks.
+        sys.LogBindSummaryIfReady(isFirstTick: true);
+        sys.LogBindSummaryIfReady(isFirstTick: true);
+        Assert.Single(logs, l => l.StartsWith("bridge link pending:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void HarmonyArmyPostfix_ScalesWarfareArmyReturnValue()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var engine = new BridgeEngine(kuo, supply);
+
+        kuo.NationFactions["starving"] = ["f_starve"];
+        kuo.NationFactions["rich"] = ["f_rich"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:a", "f_starve", Active: true, IsPlayerBase: false, Fed: 0.0, ProsperityScore: 0.0, 20, 10));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:b", "f_rich", Active: true, IsPlayerBase: false, Fed: 1.2, ProsperityScore: 1.2, 40, 20));
+        engine.StepHour(DefaultCfg());
+
+        var targetMethod = typeof(SyntheticWarfare).GetMethod(
+            nameof(SyntheticWarfare.Army),
+            BindingFlags.Public | BindingFlags.Instance)!;
+        var harmony = new Harmony($"cb.kuosupplybridge.tests.army.{Guid.NewGuid():N}");
+        var prevFn = KuoReflectionSource.ArmyPatchState.MultiplierForNation;
+
+        try
+        {
+            KuoReflectionSource.ArmyPatchState.MultiplierForNation =
+                nation => engine.ComputeArmyMultiplier(DefaultCfg(), nation);
+
+            var postfix = new HarmonyMethod(
+                typeof(KuoReflectionSource.ArmyPatchState),
+                nameof(KuoReflectionSource.ArmyPatchState.ArmyPostfix));
+            harmony.Patch(targetMethod, postfix: postfix);
+
+            var warfare = new SyntheticWarfare();
+            Assert.Equal(50, warfare.Army(null, "starving", null)); // 100 * 0.50 -> 50
+            Assert.Equal(57, warfare.Army(null, "rich", null));     // 50 * 1.15 (IEEE 754: 57.49999999999999) -> 57
+            Assert.Equal(50, warfare.Army(null, "unknown", null));  // 50 * 1.00 -> 50 (untouched)
+        }
+        finally
+        {
+            KuoReflectionSource.ArmyPatchState.MultiplierForNation = prevFn;
+            harmony.UnpatchAll(harmony.Id);
+        }
+    }
+
+    sealed class SyntheticWarfare
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public int Army(object? g, string nation, object? o) =>
+            nation == "starving" ? 100 : 50;
     }
 
     sealed class FakeKuoSource : IKuoSource

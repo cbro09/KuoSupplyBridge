@@ -46,25 +46,47 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 
 ### Dedicated Server (Pelican / Linux)
 
-Extract `KuoSupplyBridge-v0.1.2-pelican.zip` into:
+Extract `KuoSupplyBridge-v0.1.3-pelican.zip` into your server's plugins directory:
 
 ```text
-/data/plugins/KuoSupplyBridge/
+<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/
 ```
 
-No `mods.cfg` entry or client install is required because `"serverOnly": true` excludes it from the client parity hash.
+On Pelican containers this is `/home/container/data/plugins/KuoSupplyBridge/`. No `mods.cfg` entry or client install is required because `"serverOnly": true` excludes it from the client parity hash, and MeitouClient appends `plugins/` after `mods.cfg`.
 
 ### Solo / Listen Host / Steam Workshop
 
-Extract `KuoSupplyBridge-v0.1.2-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
+Extract `KuoSupplyBridge-v0.1.3-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines"]` in `meitou.json`) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
 
 ### Verify on First Boot
 
-Run in the in-game dev console or server RCON:
+On **dedicated servers**, check `<MEITOU_DATA_DIR>/logs/log.txt` (e.g. `data/logs/log.txt`) after the world ticks for the startup and one-time link summary lines:
+
+```text
+[cb.kuosupplybridge] initialized (serverOnly=true, apiVersion=11, version=0.1.3)
+[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks (active=True, deep=True) | armyPatch=True
+```
+
+> **Note on RCON / Admin Web UI:** MeitouClient's RCON and Admin Web UI do **not** dispatch mod console commands (`AddConsoleCommand`). On dedicated servers, use `data/logs/log.txt` (or the headless `--control-port` console). In **solo / listen-host** games, you can also run these commands in the in-game tilde (`~`) dev console:
 
 ```text
 kuobridge test-link
 kuobridge status
+```
+
+### Dedicated Server Settings (`meitou.user.json`)
+
+All 22 `KuoSupplyBridge` settings are marked `Server = true` (live-editable via **Settings → Mods** on listen hosts). To pre-seed mod settings on a dedicated server, place them inside `<MEITOU_DATA_DIR>/meitou.user.json` (e.g. `data/meitou.user.json`) under the top-level `"modSettings"` object (not `server-mod-settings.json` / `"serverModSettings"`):
+
+```json
+{
+  "modSettings": {
+    "cb.kuosupplybridge": {
+      "Enabled": "true",
+      "DailyLog": "true"
+    }
+  }
+}
 ```
 
 ## Build & Test

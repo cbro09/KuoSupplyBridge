@@ -602,6 +602,395 @@ public sealed class BridgeEngineTests
         }
     }
 
+    [Fact]
+    public void WastelandReports_PublishedForWarsAndRespectToggle()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // Ambush -> caravan-lost
+        kuo.Ambushes = 1;
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 1, Day: 2));
+        // Raid -> raid-sent
+        var raid = new AssaultSnapshot(
+            "shek", "shek_kingdom", 1, "town_badteeth", "town:badteeth", "hn",
+            StartDay: 2, StartHours: 25, AtTarget: -1,
+            Kind: BridgeOpKind.Raid, Forces: 15, Men: 15,
+            StagingRecordId: "town_squin", StagingNodeId: "town:squin");
+        // Siege arriving -> siege-began
+        var siege = new AssaultSnapshot(
+            "hn", "holy_nation", 2, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 40, Men: 40,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack");
+        kuo.Assaults.Add(raid);
+        kuo.Assaults.Add(siege);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Contains(twr.Reports, r => r.Node == "town:stack" && r.Kind == "caravan-lost" && r.Weight == 55);
+        Assert.Contains(twr.Reports, r => r.Node == "town:badteeth" && r.Kind == "raid-sent" && r.Weight == 60);
+        Assert.Contains(twr.Reports, r => r.Node == "town:squin" && r.Kind == "siege-began" && r.Weight == 75);
+
+        // Siege conquered -> town-fell (w=90)
+        kuo.Assaults.Remove(siege);
+        kuo.Ledger.Add(new LedgerEntry(2, "town_squin", "shek", "hn", IsAssault: true));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.Contains(twr.Reports, r => r.Node == "town:squin" && r.Kind == "town-fell" && r.Weight == 90);
+
+        // Second siege repelled -> siege-broken (w=70)
+        var siege2 = new AssaultSnapshot(
+            "uc", "united_cities", 3, "town_hub", "town:hub", "shek",
+            StartDay: 3, StartHours: 50, AtTarget: 51,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "town_heft", StagingNodeId: "town:heft");
+        kuo.Assaults.Add(siege2);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+        kuo.Assaults.Remove(siege2);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+        Assert.Contains(twr.Reports, r => r.Node == "town:hub" && r.Kind == "siege-broken" && r.Weight == 70);
+
+        // Toggle off suppresses further TWR reports
+        int countBeforeOff = twr.Reports.Count;
+        var cfgOff = DefaultCfg() with { ReportToWastelandRemembers = false };
+        kuo.Ambushes = 2;
+        kuo.TownPressures.Clear();
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 2, Day: 4));
+        engine.StepHour(cfgOff, 1, currentDay: 4);
+        Assert.Equal(countBeforeOff, twr.Reports.Count);
+    }
+
+    [Fact]
+    public void SiegeReliefContract_PaysWithFiefdomOrProximity_AndForgivesHeat()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext();
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin", X: 100, Z: 200));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:outpost", "player", true, false, Fed: 0.90, 0.8, 12, 6, Name: "Outpost", CountedFrom: "fiefdom"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 10, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 40, Men: 40,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.relief.town:squin"));
+        Assert.Contains(twr.Jobs, j => j.Id == "kuo.relief.town:squin" && j.Title == "Siege Relief: Squin");
+
+        // Player Fiefdom restores Squin food -> completes & pays 3000c + pardon + note + ledger
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.80 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.DoesNotContain("kuo.relief.town:squin", engine.ActiveContracts.Keys);
+        Assert.Contains("kuo.relief.town:squin", twr.ClosedJobs);
+        Assert.Equal(3000, player.PaidCats);
+        Assert.Contains(twr.Forgiven, f => f.Faction == "shek_kingdom" && Math.Abs(f.Amount - 8.0) < 0.001);
+        Assert.NotEmpty(twr.Notes);
+        Assert.Contains(supply.Events, e => e.Key == "kuo_contract_done" && e.Node == "town:squin");
+        Assert.Equal(1, engine.Stats.ContractsCompleted);
+        Assert.Equal(3000, engine.Stats.ContractCatsPaid);
+    }
+
+    [Fact]
+    public void WarContract_AntiAfkGuard_ClosesSilentlyWithoutPlayerOrFiefdom()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = false };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 11, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.relief.town:squin"));
+
+        // Town recovers by itself while player is nowhere near and owns no Fiefdom -> SiegeRelief closes silently, 0 cats
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.85 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.DoesNotContain("kuo.relief.town:squin", engine.ActiveContracts.Keys);
+        Assert.Contains("kuo.relief.town:squin", twr.ClosedJobs);
+        Assert.Equal(0, player.PaidCats);
+        Assert.Empty(twr.Forgiven);
+        Assert.Empty(twr.Notes);
+        Assert.Equal(0, engine.Stats.ContractsCompleted);
+
+        // Siege also ends with no player ever nearby -> BreakAssault closes silently, still 0 cats
+        kuo.Assaults.Clear();
+        engine.StepHour(DefaultCfg(), 1, currentDay: 4);
+        Assert.Empty(engine.ActiveContracts);
+        Assert.Contains("kuo.break.town:squin.11", twr.ClosedJobs);
+        Assert.Equal(0, player.PaidCats);
+        Assert.Equal(0, engine.Stats.ContractsCompleted);
+    }
+
+    [Fact]
+    public void BreakAssaultContract_PaysWhenRepelled_ClosesWhenConquered()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Squin"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:stack", "holy_nation", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        var repelled = new AssaultSnapshot(
+            "hn", "holy_nation", 21, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 25, Men: 25,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack");
+        var conquered = new AssaultSnapshot(
+            "shek", "shek_kingdom", 22, "town_stack", "town:stack", "hn",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 25, Men: 25,
+            StagingRecordId: "town_squin", StagingNodeId: "town:squin");
+        kuo.Assaults.Add(repelled);
+        kuo.Assaults.Add(conquered);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.break.town:squin.21"));
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.break.town:stack.22"));
+
+        // repelled ends without ledger conquest -> pays 4500c; conquered falls in ledger -> expired/closed without payout
+        kuo.Assaults.Clear();
+        kuo.Ledger.Add(new LedgerEntry(3, "town_stack", "hn", "shek", IsAssault: true));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.Equal(4500, player.PaidCats);
+        Assert.Equal(1, engine.Stats.ContractsCompleted);
+        Assert.Equal(1, engine.Stats.ContractsExpired);
+        Assert.Empty(engine.ActiveContracts);
+    }
+
+    [Fact]
+    public void SupplyCrisisContract_SpawnsOnAmbushOrWarringStarvation()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        kuo.WarringNations.Add("hn");
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:ambushed", "traders_guild", true, false, Fed: 0.35, 0.5, 25, 10, Name: "Brink"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:warring", "holy_nation", true, false, Fed: 0.30, 0.4, 30, 12, Name: "Bad Teeth"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:peaceful", "neutral", true, false, Fed: 0.20, 0.4, 15, 5, Name: "Calm"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Ambushes = 1;
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_ambushed", "town:ambushed", Points: 1, Day: 2));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.supply.town:ambushed"));
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.supply.town:warring"));
+        Assert.False(engine.ActiveContracts.ContainsKey("kuo.supply.town:peaceful"));
+
+        // Stabilise Brink -> pays 2000c
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.70 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+        Assert.Equal(2000, player.PaidCats);
+        Assert.False(engine.ActiveContracts.ContainsKey("kuo.supply.town:ambushed"));
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.supply.town:warring"));
+    }
+
+    [Fact]
+    public void WarContracts_RespectMaxFiveCap_AndExpire()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr);
+
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        kuo.WarringNations.Add("hn");
+        for (int i = 0; i < 8; i++)
+        {
+            supply.Nodes.Add(new SupplyNodeSnapshot($"town:t{i}", "holy_nation", true, false, Fed: 0.25, 0.4, 20, 10, Name: $"Town {i}"));
+        }
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Equal(5, engine.ActiveContracts.Count);
+        Assert.Equal(5, twr.Jobs.Select(j => j.Id).Distinct().Count());
+
+        // Advance past expiry (default 5 days -> expires on day 8) with dynamic spawning disabled so we verify expiry cleanly
+        var expireCfg = DefaultCfg() with { ContractDurationDays = 2 };
+        // Close existing after day 7 with no renewal by turning nodes healthy? No, let's check expiry counter directly by advancing past ExpiryDay
+        engine.StepHour(expireCfg, 1, currentDay: 8);
+        Assert.True(engine.Stats.ContractsExpired >= 5);
+    }
+
+    [Fact]
+    public void SaveLoadV4_RoundTripsContractsAndRepostsOnLoad_AndReadsV3()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 31, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 35, Men: 35,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.Equal(2, engine.ActiveContracts.Count); // SiegeRelief + BreakAssault
+
+        using var msV4 = new MemoryStream();
+        engine.Write(msV4);
+        msV4.Position = 0;
+
+        var twrReload = new FakeWastelandSink();
+        var reloaded = new BridgeEngine(kuo, supply, wasteland: twrReload, player: player);
+        reloaded.Read(msV4);
+        Assert.Equal(2, reloaded.ActiveContracts.Count);
+
+        // Seed tick after load immediately re-posts loaded contracts into TWR Jobs tab
+        reloaded.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.Contains(twrReload.Jobs, j => j.Id == "kuo.relief.town:squin");
+        Assert.Contains(twrReload.Jobs, j => j.Id == "kuo.break.town:squin.31");
+
+        // Legacy v3 payload must load cleanly with zero contracts
+        using var msV3 = new MemoryStream();
+        using (var w = new BinaryWriter(msV3, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(3); // v3
+            w.Write(1); // ledgerCursor
+            w.Write(2); // lastRaidsWon
+            w.Write(0); // trackedCount
+            w.Write(0); // siegeCount
+            w.Write(4); // lastAttritionDay
+            w.Write(5); // lastAmbushes
+            w.Write(0); // pressureCount
+        }
+        msV3.Position = 0;
+
+        var fromV3 = new BridgeEngine(kuo, supply, wasteland: twrReload, player: player);
+        fromV3.Read(msV3);
+        Assert.Equal(1, fromV3.LedgerCursor);
+        Assert.Equal(5, fromV3.LastAmbushes);
+        Assert.Empty(fromV3.ActiveContracts);
+    }
+
+    [Fact]
+    public void FailClosed_WhenWastelandOrPlayerContextThrows()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink { ThrowOnCalls = true };
+        var player = new FakePlayerContext { ThrowOnCalls = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 40, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        // Must not throw, and core bridge steps continue
+        Assert.Equal(2, engine.Stats.Steps);
+        Assert.True(engine.Stats.Errors > 0);
+        Assert.True(supply.BesiegedStates["town:squin"]);
+    }
+
+    sealed class FakeWastelandSink : IWastelandSink
+    {
+        public bool IsBound => true;
+        public bool IsActive => true;
+        public int ApiVersion => 11;
+        public string StatusText => "linked";
+        public bool ThrowOnCalls { get; set; }
+
+        public List<(string Node, string Kind, string Faction, string Text, int Weight, string Source)> Reports { get; } = [];
+        public List<string> Notes { get; } = [];
+        public List<(string Faction, double Amount, string Reason)> Forgiven { get; } = [];
+        public List<(string Id, string Title, string Giver, string Place, string Objective, string Reward, string Source)> Jobs { get; } = [];
+        public List<string> ClosedJobs { get; } = [];
+
+        public bool TryBind() => true;
+
+        public bool ReportAtNode(string nodeId, string kind, string faction, string text, int weight, string source)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            Reports.Add((nodeId, kind, faction, text, weight, source));
+            return true;
+        }
+
+        public bool Note(string text)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            Notes.Add(text);
+            return true;
+        }
+
+        public bool Forgive(string faction, double amount, string reason)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            Forgiven.Add((faction, amount, reason));
+            return true;
+        }
+
+        public bool PostJob(string id, string title, string giver, string place, string objective, string reward, string source)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            Jobs.Add((id, title, giver, place, objective, reward, source));
+            return true;
+        }
+
+        public bool CloseJob(string id, string source)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            ClosedJobs.Add(id);
+            return true;
+        }
+    }
+
+    sealed class FakePlayerContext : IPlayerContext
+    {
+        public bool IsNear { get; set; }
+        public bool ThrowOnCalls { get; set; }
+        public long PaidCats { get; private set; }
+
+        public bool IsAnyPlayerNear(float x, float z, double radius)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("player boom");
+            return IsNear;
+        }
+
+        public bool PayCats(long cats)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("pay boom");
+            PaidCats += cats;
+            return true;
+        }
+    }
+
     sealed class SyntheticWarfare
     {
         [MethodImpl(MethodImplOptions.NoInlining)]

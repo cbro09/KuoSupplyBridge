@@ -6,13 +6,14 @@ using Meitou.Simulation;
 namespace KuoSupplyBridge;
 
 /// <summary>
-/// Server-only MeitouClient mod entry point hooking KUO: Standalone wars and sieges into PZA's Supply Lines economy.
+/// Server-only MeitouClient mod entry point hooking KUO: Standalone wars and sieges into PZA's Supply Lines economy
+/// and The Wasteland Remembers (live war news + Jobs-tab wartime contracts).
 /// Strictly avoids client-only APIs so it can live in <c>data/plugins/KuoSupplyBridge/</c> with zero client parity impact.
 /// </summary>
 public sealed class KuoSupplyBridgeMod : IMod
 {
     public const string Id = "cb.kuosupplybridge";
-    public const string VersionString = "0.1.3";
+    public const string VersionString = "0.2.0";
     static volatile KuoSupplyBridgeSystem? s_current;
 
     public void Initialize(ModContext context)
@@ -42,7 +43,7 @@ public sealed class KuoSupplyBridgeMod : IMod
         context.AddConsoleCommand(
             "kuobridge",
             "kuobridge [status|test-link]",
-            "KuoSupplyBridge: inspect link status and counters between KUO: Standalone and PZA's Supply Lines.",
+            "KuoSupplyBridge: inspect link status and counters between KUO: Standalone, PZA's Supply Lines, and The Wasteland Remembers.",
             ctx => ExecuteConsoleCommand(s_current, ctx.Arguments.Count > 0 ? ctx.Arguments[0] : null));
 
         context.AddDebugCommand(

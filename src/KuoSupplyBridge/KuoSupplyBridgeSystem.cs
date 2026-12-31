@@ -17,6 +17,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
     readonly Action<string> _log;
     readonly SupplyLinesReflectionSink _supply;
     readonly KuoReflectionSource _kuo;
+    readonly WastelandReflectionSink _wasteland;
+    readonly MeitouPlayerContext _player;
     readonly BridgeEngine _engine;
     readonly Func<bool>? _ensureArmyPatch;
 
@@ -29,6 +31,7 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
     public BridgeEngine Engine => _engine;
     public KuoReflectionSource Kuo => _kuo;
     public SupplyLinesReflectionSink Supply => _supply;
+    public WastelandReflectionSink Wasteland => _wasteland;
 
     public KuoSupplyBridgeSystem(
         PopulationData? population,
@@ -41,11 +44,14 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _ensureArmyPatch = ensureArmyPatch;
         _supply = new SupplyLinesReflectionSink(log);
         _kuo = new KuoReflectionSource(population, _supply.FindNodeByName, log);
-        _engine = new BridgeEngine(_kuo, _supply, log);
+        _wasteland = new WastelandReflectionSink(log);
+        _player = new MeitouPlayerContext();
+        _engine = new BridgeEngine(_kuo, _supply, log, _wasteland, _player);
     }
 
     public void SlowWorld(World world)
     {
+        _player.SetWorld(world);
         if (!_settings.Enabled) return;
 
         double hours = world.GameHours;
@@ -60,6 +66,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
             _supply.TryBind();
             _kuo.RetryBind();
             _kuo.TryBind();
+            _wasteland.RetryBind();
+            _wasteland.TryBind();
             TryEnsureLateArmyPatch();
             _engine.StepHour(BridgeConfigSnapshot.From(_settings), 1, currentDay);
             LogBindSummaryIfReady(isFirstTick: true);
@@ -75,6 +83,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _supply.TryBind();
         _kuo.RetryBind();
         _kuo.TryBind();
+        _wasteland.RetryBind();
+        _wasteland.TryBind();
         TryEnsureLateArmyPatch();
         _engine.StepHour(BridgeConfigSnapshot.From(_settings), elapsed, currentDay);
         LogBindSummaryIfReady(isFirstTick: false);
@@ -113,6 +123,7 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
     public string FormatLinkStatus() =>
         $"KUO: {_kuo.StatusText} (active={_kuo.IsActive}) | " +
         $"SupplyLines: {_supply.StatusText} (active={_supply.IsActive}, deep={_supply.HasDeepWorldHooks}) | " +
+        $"TWR: {_wasteland.StatusText} (active={_wasteland.IsActive}, contracts={_engine.ActiveContracts.Count}) | " +
         $"armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
 
     public string TestLinkReport()
@@ -121,6 +132,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _kuo.TryBind();
         _supply.RetryBind();
         _supply.TryBind();
+        _wasteland.RetryBind();
+        _wasteland.TryBind();
         if (!KuoReflectionSource.IsArmyPatchInstalled && _kuo.IsBound)
         {
             _triedLateArmyPatch = false;
@@ -133,7 +146,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _engine.ComputeArmyMultiplier(BridgeConfigSnapshot.From(_settings), nationKey);
 
     public string StatusReport() =>
-        $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText} (deep={_supply.HasDeepWorldHooks}) | armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
+        $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText} (deep={_supply.HasDeepWorldHooks}) | " +
+        $"twr={_wasteland.StatusText} (contracts={_engine.ActiveContracts.Count}) | armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
 
     public void Write(Stream stream) => _engine.Write(stream);
     public void Read(Stream stream) => _engine.Read(stream);

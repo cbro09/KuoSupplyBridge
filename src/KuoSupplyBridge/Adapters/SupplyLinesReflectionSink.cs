@@ -154,7 +154,12 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
                 Fed: GetDouble(d, "Fed", 1.0),
                 ProsperityScore: GetDouble(d, "ProsperityScore", 0.5),
                 Residents: GetInt(d, "Residents"),
-                Guards: GetInt(d, "Guards")));
+                Guards: GetInt(d, "Guards"),
+                Name: GetString(d, "Name"),
+                Besieged: GetBool(d, "Besieged"),
+                CountedFrom: GetString(d, "CountedFrom"),
+                X: GetFloat(d, "X"),
+                Z: GetFloat(d, "Z")));
         }
         return list;
     }
@@ -279,6 +284,15 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
         {
             double dd when double.IsFinite(dd) => dd,
             float ff when float.IsFinite(ff) => ff,
+            int ii => ii,
+            _ => fallback,
+        } : fallback;
+
+    static float GetFloat(IReadOnlyDictionary<string, object> d, string key, float fallback = 0f) =>
+        d.TryGetValue(key, out var v) ? v switch
+        {
+            float ff when float.IsFinite(ff) => ff,
+            double dd when double.IsFinite(dd) => (float)dd,
             int ii => ii,
             _ => fallback,
         } : fallback;

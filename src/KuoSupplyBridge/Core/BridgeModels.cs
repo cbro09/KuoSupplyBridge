@@ -70,6 +70,33 @@ public sealed class BridgeSettings
     [Setting("Ambush arms drained", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Supply Lines arms units lost at the targeted town per KUO caravan ambush.")]
     public double AmbushArmsDrain { get; set; } = 0.75;
 
+    [Setting("Report wars to TWR", Server = true, Hint = "Publishes KUO raids, sieges, conquests, repelled sieges, and ambushes to The Wasteland Remembers bar gossip & Atlas news.")]
+    public bool ReportToWastelandRemembers { get; set; } = true;
+
+    [Setting("Dynamic wartime contracts", Server = true, Hint = "Posts reactive wartime relief, shortage, and assault-defense contracts to The Wasteland Remembers Jobs tab.")]
+    public bool DynamicWarContracts { get; set; } = true;
+
+    [Setting("Max active war contracts", Server = true, Min = 1, Max = 5, Step = 1, Hint = "Maximum simultaneous wartime contracts posted to TWR Jobs tab (TWR caps each mod at 5).")]
+    public int MaxActiveContracts { get; set; } = 5;
+
+    [Setting("Contract duration (days)", Server = true, Min = 1, Max = 14, Step = 1, Hint = "Game days before an uncompleted wartime contract expires.")]
+    public int ContractDurationDays { get; set; } = 5;
+
+    [Setting("Siege relief reward (cats)", Server = true, Min = 0, Max = 25000, Step = 500, Hint = "Cats paid to the player faction when relieving a besieged town's food stores.")]
+    public int ContractReliefRewardCats { get; set; } = 3000;
+
+    [Setting("Supply crisis reward (cats)", Server = true, Min = 0, Max = 25000, Step = 500, Hint = "Cats paid when resolving a wartime food shortage triggered by ambushes or war.")]
+    public int ContractCrisisRewardCats { get; set; } = 2000;
+
+    [Setting("Break assault reward (cats)", Server = true, Min = 0, Max = 25000, Step = 500, Hint = "Cats paid when helping defend a town until a KUO siege or raid breaks.")]
+    public int ContractAssaultRewardCats { get; set; } = 4500;
+
+    [Setting("Contract heat pardon", Server = true, Min = 0, Max = 25, Step = 1, Hint = "TWR town heat forgiven with the employer faction upon completing a wartime contract.")]
+    public double ContractHeatPardon { get; set; } = 8.0;
+
+    [Setting("Contract proximity radius", Server = true, Min = 100, Max = 1500, Step = 50, Hint = "World-unit radius around a contract town counting a player squad as participating (prevents free AFK payouts).")]
+    public double ContractProximityRadius { get; set; } = 450.0;
+
     [Setting("Log daily summary", Server = true, Hint = "Writes a concise daily bridge telemetry line to the server log.")]
     public bool DailyLog { get; set; } = true;
 }
@@ -81,6 +108,27 @@ public enum BridgeOpKind : byte
     Support = 2,
     Relief = 3,
 }
+
+public enum WarContractKind : byte
+{
+    SiegeRelief = 0,
+    SupplyCrisis = 1,
+    BreakAssault = 2,
+}
+
+public sealed record WarContract(
+    string Id,
+    WarContractKind Kind,
+    string TownNodeId,
+    string TownName,
+    string DefenderFaction,
+    string AttackerFaction,
+    string AssaultKey,
+    int StartDay,
+    int ExpiryDay,
+    double TargetFed,
+    int RewardCats,
+    bool PlayerInvolved);
 
 public sealed record AssaultSnapshot(
     string Nation,
@@ -125,7 +173,12 @@ public sealed record SupplyNodeSnapshot(
     double Fed,
     double ProsperityScore,
     int Residents,
-    int Guards);
+    int Guards,
+    string Name = "",
+    bool Besieged = false,
+    string CountedFrom = "",
+    float X = 0f,
+    float Z = 0f);
 
 public sealed record BridgeConfigSnapshot(
     bool Enabled,
@@ -148,7 +201,16 @@ public sealed record BridgeConfigSnapshot(
     double FamineAttritionMaxMenPerDay = 6.0,
     bool AmbushSupplyDisruption = true,
     double AmbushFoodDrain = 1.5,
-    double AmbushArmsDrain = 0.75)
+    double AmbushArmsDrain = 0.75,
+    bool ReportToWastelandRemembers = true,
+    bool DynamicWarContracts = true,
+    int MaxActiveContracts = 5,
+    int ContractDurationDays = 5,
+    int ContractReliefRewardCats = 3000,
+    int ContractCrisisRewardCats = 2000,
+    int ContractAssaultRewardCats = 4500,
+    double ContractHeatPardon = 8.0,
+    double ContractProximityRadius = 450.0)
 {
     public static BridgeConfigSnapshot From(BridgeSettings s) => new(
         s.Enabled,
@@ -171,7 +233,16 @@ public sealed record BridgeConfigSnapshot(
         Math.Clamp(s.FamineAttritionMaxMenPerDay, 0, 25),
         s.AmbushSupplyDisruption,
         Math.Clamp(s.AmbushFoodDrain, 0, 10),
-        Math.Clamp(s.AmbushArmsDrain, 0, 10));
+        Math.Clamp(s.AmbushArmsDrain, 0, 10),
+        s.ReportToWastelandRemembers,
+        s.DynamicWarContracts,
+        Math.Clamp(s.MaxActiveContracts, 1, 5),
+        Math.Clamp(s.ContractDurationDays, 1, 14),
+        Math.Clamp(s.ContractReliefRewardCats, 0, 25000),
+        Math.Clamp(s.ContractCrisisRewardCats, 0, 25000),
+        Math.Clamp(s.ContractAssaultRewardCats, 0, 25000),
+        Math.Clamp(s.ContractHeatPardon, 0, 25),
+        Math.Clamp(s.ContractProximityRadius, 100, 1500));
 }
 
 public sealed class BridgeStats
@@ -191,6 +262,11 @@ public sealed class BridgeStats
     public double FamineAttritionMen;
     public long AmbushDisruptions;
     public double AmbushGoodsDrained;
+    public long WastelandReports;
+    public long ContractsPosted;
+    public long ContractsCompleted;
+    public long ContractsExpired;
+    public long ContractCatsPaid;
     public long Errors;
 }
 
@@ -228,4 +304,24 @@ public interface ISupplySink
     string? FindRaiderHome(string? faction, string targetNodeId);
     void BumpRoadRisk(string nodeId, int targetMin = 1, int cap = 5);
     int DecayRoadRisk(int steps = 1);
+}
+
+public interface IWastelandSink
+{
+    bool IsBound { get; }
+    bool IsActive { get; }
+    int ApiVersion { get; }
+    string StatusText { get; }
+    bool TryBind();
+    bool ReportAtNode(string nodeId, string kind, string faction, string text, int weight, string source);
+    bool Note(string text);
+    bool Forgive(string faction, double amount, string reason);
+    bool PostJob(string id, string title, string giver, string place, string objective, string reward, string source);
+    bool CloseJob(string id, string source);
+}
+
+public interface IPlayerContext
+{
+    bool IsAnyPlayerNear(float x, float z, double radius);
+    bool PayCats(long cats);
 }

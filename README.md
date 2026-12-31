@@ -6,12 +6,13 @@ Thin, zero-compile-dependency **server-only** (`"serverOnly": true`, `"apiVersio
 
 - **Mobilization logistics** — deducts staging town treasury cats, food, and arms when KUO launches a siege or raid (`ChargeMobilization`).
 - **Live siege pressure** — sets Supply Lines `Besieged` flags and drains town food/arms/meds each hour while an assault stands at the walls (`DrainBesiegedTowns`). Safely tracks overlapping sieges so flags clear only when all sieges end.
+- **Off-screen caravan ambushes** — watches KUO's `Warfare.Ambushes` counter and town `pressure` map to bump road hazard and drain food/arms from pressured towns (`AmbushSupplyDisruption`, `AmbushFoodDrain`, `AmbushArmsDrain`), so off-screen ambush campaigns feed straight into town shortages, army scaling, and daily war exhaustion.
 - **Hourly road-risk decay** — decrements Supply Lines `RoadEdge.HostileBandsNear` each hour (automatically skipped if `Dustlife` is loaded) so frontier roads recover after KUO sieges end (`DecayRoadRisk`).
 - **Starvation → war exhaustion** — applies daily KUO attrition (`Warfare.AddLoss`) to warring nations whose average Supply Lines `Fed` drops below the famine threshold (`FamineWarExhaustion`).
 - **Raid & conquest plunder** — calls `SupplyWorld.ApplyRaidShock` on won raids and town conquests so loot caravans walk home (with automatic fallback to public `EconomyApi.TryConsume` if internal hooks ever shift).
 - **Supply-health army scaling** — optional Harmony postfix on `KuoLivingWorld.Warfare.Army` clamping levy caps to `[MinArmySupplyMultiplier, MaxArmySupplyMultiplier]` based on a nation's average `Fed` and `ProsperityScore`.
-- **Supply Ledger integration** — emits `kuo_march`, `kuo_raid`, `kuo_siege_drain`, `kuo_raid_plunder`, `kuo_town_taken`, and `kuo_famine_attrition` via `EconomyApi.RecordEvent`.
-- **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid counter, and last attrition day through `IModSaveData` (format v2, backward-compatible with v1) so reloads never double-charge mobilization or attrition.
+- **Supply Ledger integration** — emits `kuo_march`, `kuo_raid`, `kuo_ambush`, `kuo_siege_drain`, `kuo_raid_plunder`, `kuo_town_taken`, and `kuo_famine_attrition` via `EconomyApi.RecordEvent`.
+- **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid/ambush counters, town pressure baseline, and last attrition day through `IModSaveData` (format v3, backward-compatible with v1/v2) so reloads never double-charge mobilization, ambushes, or attrition.
 
 ## How It Plays (Example Scenario)
 
@@ -21,7 +22,7 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 2. **The Siege:** Once the paladins arrive at Squin's gates, the bridge flips Squin's native `Besieged` flag in Supply Lines and drains food, arms, and medkits every hour of the siege. If you run **The Wasteland Remembers**, bars automatically start buzzing about the siege too.
 3. **Your Move — Profit or Sabotage:**
    - **War Profiteers:** Squin's food shelves thin out and Supply Lines drives local shortage prices up toward **2.20×**. While wary NPC caravans hang back from the dangerous roads, you send your **Fiefdom traders** straight in to sell at peak markup — draining Squin's treasury while literally keeping its garrison fed enough to hold out.
-   - **Economic Guerrillas:** Instead of fighting 60 paladins head-on, your squad hits Holy Nation farms and intercepts their Supply Lines food caravans. As Stack and Bad Teeth go hungry, `KuoSupplyBridge` shrinks the Holy Nation's next KUO army levy cap down toward **0.50×** and ticks daily starvation war exhaustion (`Warfare.AddLoss`), tipping their war posture toward the defensive or a truce — while well-fed Squin rallies up to **1.15×**.
+   - **Economic Guerrillas:** Instead of fighting 60 paladins head-on, your squad hits Holy Nation farms and intercepts their Supply Lines food caravans — while KUO's off-screen caravan ambushes also drain pressured towns and raise frontier road hazard. As Stack and Bad Teeth go hungry, `KuoSupplyBridge` shrinks the Holy Nation's next KUO army levy cap down toward **0.50×** and ticks daily starvation war exhaustion (`Warfare.AddLoss`), tipping their war posture toward the defensive or a truce — while well-fed Squin rallies up to **1.15×**.
 4. **The Aftermath Heist:** When a KUO raid sacks a town, `KuoSupplyBridge` triggers Supply Lines' `ApplyRaidShock`, sending a real physical **loot caravan** hauling half the plunder back toward the raiders' nearest town on the World Map (`M`) — ready to be tracked down and ambushed. Once the fighting ends, frontier road danger decays back to normal hour by hour.
 
 ## Mods It Works With & Compatibility
@@ -45,7 +46,7 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 
 ### Dedicated Server (Pelican / Linux)
 
-Extract `KuoSupplyBridge-v0.1.1-pelican.zip` into:
+Extract `KuoSupplyBridge-v0.1.2-pelican.zip` into:
 
 ```text
 /data/plugins/KuoSupplyBridge/
@@ -55,7 +56,7 @@ No `mods.cfg` entry or client install is required because `"serverOnly": true` e
 
 ### Solo / Listen Host / Steam Workshop
 
-Extract `KuoSupplyBridge-v0.1.1-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
+Extract `KuoSupplyBridge-v0.1.2-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
 
 ### Verify on First Boot
 

@@ -8,7 +8,7 @@ namespace KuoSupplyBridge.Core;
 /// </summary>
 public sealed class BridgeEngine
 {
-    public const int SaveFormatVersion = 2;
+    public const int SaveFormatVersion = 3;
 
     readonly IKuoSource _kuo;
     readonly ISupplySink _supply;
@@ -16,12 +16,14 @@ public sealed class BridgeEngine
 
     readonly Dictionary<string, TrackedAssault> _tracked = new(StringComparer.Ordinal);
     readonly HashSet<string> _besiegedByBridge = new(StringComparer.Ordinal);
+    readonly Dictionary<string, (int Points, int Day)> _lastTownPressure = new(StringComparer.Ordinal);
 
     bool _initialized;
     bool _loadedFromSave;
     int _ledgerCursor;
     int _lastRaidsWon;
     int _lastAttritionDay = -1;
+    int _lastAmbushes;
     long _lastSupplyGen = -1;
 
     public BridgeStats Stats { get; } = new();
@@ -30,6 +32,7 @@ public sealed class BridgeEngine
     public int LedgerCursor => _ledgerCursor;
     public int LastRaidsWon => _lastRaidsWon;
     public int LastAttritionDay => _lastAttritionDay;
+    public int LastAmbushes => _lastAmbushes;
 
     public BridgeEngine(IKuoSource kuo, ISupplySink supply, Action<string>? log = null)
     {
@@ -60,6 +63,8 @@ public sealed class BridgeEngine
             var assaults = _kuo.GetAssaults();
             var ledger = _kuo.GetLedger();
             int raidsWon = _kuo.GetRaidsWon();
+            int ambushes = _kuo.GetAmbushes();
+            var pressures = _kuo.GetTownPressures();
 
             if (!_initialized)
             {
@@ -68,12 +73,23 @@ public sealed class BridgeEngine
                 {
                     _ledgerCursor = ledger.Count;
                     _lastRaidsWon = raidsWon;
+                    _lastAmbushes = ambushes;
+                    _lastTownPressure.Clear();
+                    foreach (var p in pressures)
+                        _lastTownPressure[p.TownRecordId] = (p.Points, p.Day);
                 }
                 else
                 {
                     // Guard against truncated ledger after rollback/import
                     if (_ledgerCursor > ledger.Count) _ledgerCursor = ledger.Count;
                     if (_lastRaidsWon > raidsWon) _lastRaidsWon = raidsWon;
+                    if (_lastAmbushes > ambushes) _lastAmbushes = ambushes;
+                    // Upgrading a v1/v2 save: seed current ambush pressure without retroactive drain.
+                    if (_lastTownPressure.Count == 0 && pressures.Count > 0)
+                    {
+                        foreach (var p in pressures)
+                            _lastTownPressure[p.TownRecordId] = (p.Points, p.Day);
+                    }
                 }
 
                 // Seed currently running assaults without double-charging mobilization on first boot/load.
@@ -107,6 +123,11 @@ public sealed class BridgeEngine
 
             int raidsWonDelta = raidsWon >= _lastRaidsWon ? raidsWon - _lastRaidsWon : 0;
             _lastRaidsWon = raidsWon;
+
+            int ambushesDelta = ambushes >= _lastAmbushes ? ambushes - _lastAmbushes : 0;
+            _lastAmbushes = ambushes;
+
+            HandleAmbushPressures(cfg, pressures, ambushesDelta, currentDay);
 
             // 1. Detect newly launched assaults
             foreach (var a in assaults)
@@ -166,6 +187,66 @@ public sealed class BridgeEngine
         {
             Stats.Errors++;
             _log($"step error (continuing fail-closed): {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    void HandleAmbushPressures(
+        BridgeConfigSnapshot cfg,
+        IReadOnlyList<TownPressureSnapshot> pressures,
+        int ambushesDelta,
+        int currentDay)
+    {
+        var seen = new HashSet<string>(pressures.Count, StringComparer.Ordinal);
+        int remainingDelta = ambushesDelta;
+
+        for (int i = 0; i < pressures.Count; i++)
+        {
+            var p = pressures[i];
+            if (string.IsNullOrEmpty(p.TownRecordId)) continue;
+            seen.Add(p.TownRecordId);
+
+            _lastTownPressure.TryGetValue(p.TownRecordId, out var prev);
+
+            int hits = 0;
+            if (p.Points > prev.Points)
+            {
+                hits = p.Points - prev.Points;
+            }
+            else if (remainingDelta > 0 && p.Points > 0 && p.Day > prev.Day && (currentDay <= 0 || p.Day == currentDay))
+            {
+                // Pressure already at PressureMax, but KUO recorded a new ambush on a newer day.
+                hits = 1;
+            }
+
+            _lastTownPressure[p.TownRecordId] = (p.Points, p.Day);
+
+            if (!cfg.AmbushSupplyDisruption || hits <= 0 || string.IsNullOrEmpty(p.TownNodeId))
+                continue;
+
+            remainingDelta = Math.Max(0, remainingDelta - hits);
+
+            _supply.BumpRoadRisk(p.TownNodeId, targetMin: 2, cap: 5);
+
+            double foodDrain = Math.Round(cfg.AmbushFoodDrain * hits, 3);
+            double armsDrain = Math.Round(cfg.AmbushArmsDrain * hits, 3);
+            double drained = 0;
+            if (foodDrain > 0 && _supply.TryConsume(p.TownNodeId, "food", foodDrain, "kuo_ambush"))
+                drained += foodDrain;
+            if (armsDrain > 0 && _supply.TryConsume(p.TownNodeId, "arms", armsDrain, "kuo_ambush"))
+                drained += armsDrain;
+
+            Stats.AmbushDisruptions += hits;
+            Stats.AmbushGoodsDrained += drained;
+
+            if (cfg.LogEventsToLedger && _supply.RecordEvent("kuo_ambush", p.TownNodeId, "", "", "food", drained))
+                Stats.LedgerEventsEmitted++;
+        }
+
+        if (_lastTownPressure.Count > seen.Count)
+        {
+            var stale = _lastTownPressure.Keys.Where(k => !seen.Contains(k)).ToList();
+            foreach (var k in stale)
+                _lastTownPressure.Remove(k);
         }
     }
 
@@ -411,7 +492,8 @@ public sealed class BridgeEngine
         $"{(_supply.IsBound ? (_supply.HasDeepWorldHooks ? "SupplyLines ok (deep)" : "SupplyLines ok (public-api)") : "SupplyLines missing")} | " +
         $"steps={Stats.Steps}, tracked={_tracked.Count}, besieged={_besiegedByBridge.Count}, " +
         $"mob={Stats.MobilizationsCharged} ({Stats.MobilizationCatsSpent:0}c, {Stats.MobilizationGoodsSpent:0.0}g), " +
-        $"siegeDrain={Stats.SiegeGoodsDrained:0.0}g, raids={Stats.RaidsPlundered}, conquests={Stats.ConquestsApplied}, " +
+        $"siegeDrain={Stats.SiegeGoodsDrained:0.0}g, ambushes={Stats.AmbushDisruptions} ({Stats.AmbushGoodsDrained:0.0}g), " +
+        $"raids={Stats.RaidsPlundered}, conquests={Stats.ConquestsApplied}, " +
         $"famineLoss={Stats.FamineAttritionMen:0.0}m, roadDecay={Stats.RoadDecaySteps}, " +
         $"ledger={Stats.LedgerEventsEmitted}, errors={Stats.Errors}";
 
@@ -437,16 +519,25 @@ public sealed class BridgeEngine
         foreach (var id in _besiegedByBridge.OrderBy(x => x, StringComparer.Ordinal))
             w.Write(id);
         w.Write(_lastAttritionDay);
+        w.Write(_lastAmbushes);
+        w.Write(_lastTownPressure.Count);
+        foreach (var kv in _lastTownPressure.OrderBy(x => x.Key, StringComparer.Ordinal))
+        {
+            w.Write(kv.Key);
+            w.Write(kv.Value.Points);
+            w.Write(kv.Value.Day);
+        }
     }
 
     public void Read(Stream stream)
     {
         using var r = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         int ver = r.ReadInt32();
-        if (ver != 1 && ver != SaveFormatVersion) return;
+        if (ver != 1 && ver != 2 && ver != SaveFormatVersion) return;
 
         _tracked.Clear();
         _besiegedByBridge.Clear();
+        _lastTownPressure.Clear();
         _ledgerCursor = Math.Max(0, r.ReadInt32());
         _lastRaidsWon = Math.Max(0, r.ReadInt32());
 
@@ -470,6 +561,23 @@ public sealed class BridgeEngine
             _besiegedByBridge.Add(r.ReadString());
 
         _lastAttritionDay = ver >= 2 ? r.ReadInt32() : -1;
+
+        if (ver >= 3)
+        {
+            _lastAmbushes = Math.Max(0, r.ReadInt32());
+            int pressureCount = Math.Clamp(r.ReadInt32(), 0, 4096);
+            for (int i = 0; i < pressureCount; i++)
+            {
+                string key = r.ReadString();
+                int points = r.ReadInt32();
+                int day = r.ReadInt32();
+                _lastTownPressure[key] = (points, day);
+            }
+        }
+        else
+        {
+            _lastAmbushes = 0;
+        }
 
         _loadedFromSave = true;
         _initialized = false;

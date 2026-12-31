@@ -58,6 +58,6 @@ public sealed class KuoSupplyBridgeMod : IMod
             "KuoSupplyBridge: status",
             _ => s_current?.StatusReport() ?? "KuoSupplyBridge: no world loaded yet.");
 
-        context.Log("initialized (serverOnly=true, apiVersion=11, version=0.1.1)");
+        context.Log("initialized (serverOnly=true, apiVersion=11, version=0.1.2)");
     }
 }

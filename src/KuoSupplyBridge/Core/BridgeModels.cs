@@ -61,6 +61,15 @@ public sealed class BridgeSettings
     [Setting("Famine max men lost/day", Server = true, Min = 0, Max = 25, Step = 1, Hint = "Maximum KUO strength-men lost per day at Fed = 0 for a starving warring nation.")]
     public double FamineAttritionMaxMenPerDay { get; set; } = 6.0;
 
+    [Setting("Disrupt supply on ambushes", Server = true, Hint = "Raises road hazard and drains food/arms in towns hit by KUO off-screen caravan ambushes.")]
+    public bool AmbushSupplyDisruption { get; set; } = true;
+
+    [Setting("Ambush food drained", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Supply Lines food units lost at the targeted town per KUO caravan ambush.")]
+    public double AmbushFoodDrain { get; set; } = 1.5;
+
+    [Setting("Ambush arms drained", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Supply Lines arms units lost at the targeted town per KUO caravan ambush.")]
+    public double AmbushArmsDrain { get; set; } = 0.75;
+
     [Setting("Log daily summary", Server = true, Hint = "Writes a concise daily bridge telemetry line to the server log.")]
     public bool DailyLog { get; set; } = true;
 }
@@ -95,6 +104,8 @@ public sealed record AssaultSnapshot(
 }
 
 public sealed record LedgerEntry(int Day, string TownRecordId, string FromNation, string ToNation, bool IsAssault);
+
+public sealed record TownPressureSnapshot(string TownRecordId, string TownNodeId, int Points, int Day);
 
 public sealed record TrackedAssault(
     string Key,
@@ -134,7 +145,10 @@ public sealed record BridgeConfigSnapshot(
     bool DecayRoadRisk = true,
     bool FamineWarExhaustion = true,
     double FamineAttritionThreshold = 0.45,
-    double FamineAttritionMaxMenPerDay = 6.0)
+    double FamineAttritionMaxMenPerDay = 6.0,
+    bool AmbushSupplyDisruption = true,
+    double AmbushFoodDrain = 1.5,
+    double AmbushArmsDrain = 0.75)
 {
     public static BridgeConfigSnapshot From(BridgeSettings s) => new(
         s.Enabled,
@@ -154,7 +168,10 @@ public sealed record BridgeConfigSnapshot(
         s.DecayRoadRisk,
         s.FamineWarExhaustion,
         Math.Clamp(s.FamineAttritionThreshold, 0.1, 0.8),
-        Math.Clamp(s.FamineAttritionMaxMenPerDay, 0, 25));
+        Math.Clamp(s.FamineAttritionMaxMenPerDay, 0, 25),
+        s.AmbushSupplyDisruption,
+        Math.Clamp(s.AmbushFoodDrain, 0, 10),
+        Math.Clamp(s.AmbushArmsDrain, 0, 10));
 }
 
 public sealed class BridgeStats
@@ -172,6 +189,8 @@ public sealed class BridgeStats
     public long RoadDecaySteps;
     public long FamineAttritionTicks;
     public double FamineAttritionMen;
+    public long AmbushDisruptions;
+    public double AmbushGoodsDrained;
     public long Errors;
 }
 
@@ -188,6 +207,8 @@ public interface IKuoSource
     IReadOnlySet<string> GetFactionsForNation(string nationKey);
     IReadOnlyList<string> GetWarringNations();
     double ApplyNationAttrition(string nationKey, double men);
+    int GetAmbushes();
+    IReadOnlyList<TownPressureSnapshot> GetTownPressures();
 }
 
 public interface ISupplySink

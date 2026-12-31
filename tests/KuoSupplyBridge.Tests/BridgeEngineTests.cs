@@ -396,6 +396,126 @@ public sealed class BridgeEngineTests
         Assert.Equal(-1, loadedV1.LastAttritionDay);
     }
 
+    [Fact]
+    public void AmbushPressureIncrease_BumpsRoadRiskDrainsStockpileAndLogsEvent()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var engine = new BridgeEngine(kuo, supply);
+
+        // Seed day 1
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // KUO records an ambush against Stack (pressure 0 -> 1)
+        kuo.Ambushes = 1;
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 1, Day: 2));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.True(supply.RoadRiskByNode["town:stack"] >= 2);
+        Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "food" && Math.Abs(c.Amount - 1.5) < 0.001 && c.Reason == "kuo_ambush");
+        Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "arms" && Math.Abs(c.Amount - 0.75) < 0.001 && c.Reason == "kuo_ambush");
+        Assert.Contains(supply.Events, e => e.Key == "kuo_ambush" && e.Node == "town:stack" && Math.Abs(e.Amount - 2.25) < 0.001);
+        Assert.Equal(1, engine.Stats.AmbushDisruptions);
+        Assert.Equal(2.25, engine.Stats.AmbushGoodsDrained, 3);
+    }
+
+    [Fact]
+    public void AmbushAtPressureCap_UsesAmbushDeltaAndNewDay()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var engine = new BridgeEngine(kuo, supply);
+
+        // Seed with town already at pressure cap (3) on day 2
+        kuo.Ambushes = 4;
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 3, Day: 2));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.Empty(supply.Consumed);
+
+        // New ambush on day 3 keeps Points at cap (3) but advances Day and Ambushes
+        kuo.Ambushes = 5;
+        kuo.TownPressures.Clear();
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 3, Day: 3));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.Equal(1, engine.Stats.AmbushDisruptions);
+        Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "food" && c.Reason == "kuo_ambush");
+        Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "arms" && c.Reason == "kuo_ambush");
+    }
+
+    [Fact]
+    public void AmbushDisruption_DisabledBySetting_DoesNotDrain()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var engine = new BridgeEngine(kuo, supply);
+
+        var cfgOff = DefaultCfg() with { AmbushSupplyDisruption = false };
+        engine.StepHour(cfgOff, 1, currentDay: 1);
+
+        kuo.Ambushes = 1;
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 2, Day: 2));
+        engine.StepHour(cfgOff, 1, currentDay: 2);
+
+        Assert.Empty(supply.Consumed);
+        Assert.Empty(supply.BumpedRoads);
+        Assert.Equal(0, engine.Stats.AmbushDisruptions);
+
+        // Re-enabling later must NOT retroactively charge already-tracked pressure
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.Empty(supply.Consumed);
+        Assert.Equal(0, engine.Stats.AmbushDisruptions);
+    }
+
+    [Fact]
+    public void SaveLoadV3_PersistsAmbushPressureAndIsIdempotent()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var engine = new BridgeEngine(kuo, supply);
+
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Ambushes = 2;
+        kuo.TownPressures.Add(new TownPressureSnapshot("town_stack", "town:stack", Points: 2, Day: 3));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+        Assert.Equal(2, engine.Stats.AmbushDisruptions);
+
+        using var msV3 = new MemoryStream();
+        engine.Write(msV3);
+        msV3.Position = 0;
+
+        supply.Consumed.Clear();
+        var reloaded = new BridgeEngine(kuo, supply);
+        reloaded.Read(msV3);
+        Assert.Equal(2, reloaded.LastAmbushes);
+
+        reloaded.StepHour(DefaultCfg(), 1, currentDay: 3);
+        Assert.Empty(supply.Consumed);
+        Assert.Equal(0, reloaded.Stats.AmbushDisruptions);
+
+        // Legacy v2 payload must still load cleanly and seed ambush pressure without retroactive drain
+        using var msV2 = new MemoryStream();
+        using (var w = new BinaryWriter(msV2, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(2); // v2
+            w.Write(0); // ledgerCursor
+            w.Write(0); // lastRaidsWon
+            w.Write(0); // trackedCount
+            w.Write(0); // siegeCount
+            w.Write(3); // lastAttritionDay
+        }
+        msV2.Position = 0;
+
+        var fromV2 = new BridgeEngine(kuo, supply);
+        fromV2.Read(msV2);
+        Assert.Equal(3, fromV2.LastAttritionDay);
+        Assert.Equal(0, fromV2.LastAmbushes);
+        fromV2.StepHour(DefaultCfg(), 1, currentDay: 3);
+        Assert.Empty(supply.Consumed);
+        Assert.Equal(0, fromV2.Stats.AmbushDisruptions);
+    }
+
     sealed class FakeKuoSource : IKuoSource
     {
         public bool BindOk { get; set; } = true;
@@ -407,6 +527,8 @@ public sealed class BridgeEngineTests
         public List<AssaultSnapshot> Assaults { get; } = [];
         public List<LedgerEntry> Ledger { get; } = [];
         public int RaidsWon { get; set; }
+        public int Ambushes { get; set; }
+        public List<TownPressureSnapshot> TownPressures { get; } = [];
         public HashSet<string> PlunderedTowns { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, HashSet<string>> NationFactions { get; } = new(StringComparer.Ordinal);
         public List<string> WarringNations { get; } = [];
@@ -425,6 +547,8 @@ public sealed class BridgeEngineTests
             AttritionCalls.Add((nationKey, men));
             return men;
         }
+        public int GetAmbushes() => Ambushes;
+        public IReadOnlyList<TownPressureSnapshot> GetTownPressures() => TownPressures.ToList();
     }
 
     sealed class FakeSupplySink : ISupplySink

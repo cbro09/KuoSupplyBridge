@@ -7,5 +7,5 @@
 	"visibility"	"0"
 	"title"		"KuoSupplyBridge (KUO: Standalone <-> PZA Supply Lines) [MeitouClient]"
 	"description"	"Server-only MeitouClient C# bridge connecting KUO: Standalone wars & sieges to PZA's Supply Lines EconomyApi. Built on MeitouClient v0.59.2 (API 11). GPL-3.0-or-later."
-	"changenote"	"v0.1.1: initial prerelease (mobilization, siege drain, road-risk decay, raid/conquest plunder, daily starvation war exhaustion, army scaling)."
+	"changenote"	"v0.1.2: wire KUO off-screen caravan ambushes (Warfare.Ambushes & pressure) into Supply Lines road hazard and food/arms drain; save format v3 (backward-compatible with v1/v2)."
 }

@@ -31,6 +31,8 @@ public sealed class KuoReflectionSource : IKuoSource
     PropertyInfo? _assaultsProp;
     PropertyInfo? _ledgerProp;
     PropertyInfo? _raidsWonProp;
+    PropertyInfo? _ambushesProp;
+    FieldInfo? _pressureField;
     MethodInfo? _plunderedMethod;
     MethodInfo? _atWarAnyMethod;
     MethodInfo? _addLossMethod;
@@ -95,6 +97,8 @@ public sealed class KuoReflectionSource : IKuoSource
             _assaultsProp = warType.GetProperty("Assaults", AnyInstance);
             _ledgerProp = warType.GetProperty("Ledger", AnyInstance);
             _raidsWonProp = warType.GetProperty("RaidsWon", AnyInstance);
+            _ambushesProp = warType.GetProperty("Ambushes", AnyInstance);
+            _pressureField = warType.GetField("pressure", AnyInstance);
             _plunderedMethod = warType.GetMethod("Plundered", AnyInstance, [typeof(string)]);
             _atWarAnyMethod = warType.GetMethod("AtWarAny", AnyInstance, [typeof(string)]);
             _addLossMethod = warType.GetMethods(AnyInstance).FirstOrDefault(m =>
@@ -114,8 +118,11 @@ public sealed class KuoReflectionSource : IKuoSource
             }
 
             _bound = true;
-            _status = _gameProp != null && _atWarAnyMethod != null && _addLossMethod != null
-                ? "linked to KuoLivingWorld.PoliticsSystem (with attrition)"
+            var caps = new List<string>();
+            if (_gameProp != null && _atWarAnyMethod != null && _addLossMethod != null) caps.Add("attrition");
+            if (_pressureField != null) caps.Add("ambushes");
+            _status = caps.Count > 0
+                ? $"linked to KuoLivingWorld.PoliticsSystem ({string.Join(", ", caps)})"
                 : "linked to KuoLivingWorld.PoliticsSystem";
             _log(_status);
             return true;
@@ -260,6 +267,31 @@ public sealed class KuoReflectionSource : IKuoSource
 
         var res = _addLossMethod.Invoke(war, [game, nationKey, men]);
         return res is double d && double.IsFinite(d) && d > 0 ? d : 0;
+    }
+
+    public int GetAmbushes()
+    {
+        if (!_bound || _ambushesProp == null || CurrentWar() is not { } war) return 0;
+        return ToInt(_ambushesProp.GetValue(war));
+    }
+
+    public IReadOnlyList<TownPressureSnapshot> GetTownPressures()
+    {
+        var list = new List<TownPressureSnapshot>();
+        if (!_bound || _pressureField == null || CurrentWar() is not { } war) return list;
+        if (_pressureField.GetValue(war) is not IDictionary dict) return list;
+
+        var chronicle = CurrentChronicle();
+        foreach (DictionaryEntry entry in dict)
+        {
+            if (entry.Key is not string townRec || string.IsNullOrEmpty(townRec)) continue;
+            if (entry.Value is not ITuple tuple || tuple.Length < 2) continue;
+
+            int points = ToInt(tuple[0]);
+            int day = ToInt(tuple[1]);
+            list.Add(new TownPressureSnapshot(townRec, ResolveNodeId(chronicle, townRec), points, day));
+        }
+        return list;
     }
 
     string ResolveNodeId(object? chronicle, string townRecordId)

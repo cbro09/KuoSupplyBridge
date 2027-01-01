@@ -18,6 +18,7 @@ namespace KuoSupplyBridge;
 /// </summary>
 public sealed class KuoSupplyBridgeSystem :
     ITickSystem,
+    IPausedCommandHandler,
     IModSaveData,
     ISnapshotSource,
     ITradeObserver,
@@ -109,6 +110,11 @@ public sealed class KuoSupplyBridgeSystem :
         if (cid.IsNone || !world.Characters.TryResolveNext(cid, out int slot)) return;
         var cold = world.Characters.Cold(slot);
         if (cold == null || cold.IsPlayer) return;
+        if (cold.SlaveState != 0 && cold.SlaveOwner == ownerFaction)
+        {
+            _log($"mark-for-sale ignored: {cold.Name} ({cmd.CaptiveLastingId}) is an enslaved worker of faction {ownerFaction}");
+            return;
+        }
         if (cage.Occupant != cid) return;
 
         bool nowMarked = _engine.TryToggleMarkForSale(cmd.CaptiveLastingId);
@@ -120,13 +126,13 @@ public sealed class KuoSupplyBridgeSystem :
         _player.SetWorld(world);
         if (!_settings.Enabled || sale.Buyback || sale.Kind != TradeSaleKind.WindowSell || sale.Units <= 0)
             return;
-        if (string.IsNullOrWhiteSpace(sale.Site) || !_player.IsHumanFaction(sale.Seller.Faction))
+        if (!_player.IsHumanFaction(sale.Seller.Faction))
             return;
 
         string? good = _supply.ClassifyItemGood(sale.Record);
         if (!SupplyLinesReflectionSink.IsFoodGood(good)) return;
 
-        string? nodeId = ResolveSiteNodeId(sale.Site);
+        string? nodeId = ResolveTradeNodeId(world, sale.Site, sale.Seller.Character);
         if (!string.IsNullOrEmpty(nodeId))
             _engine.RecordFoodDelivery(nodeId, sale.Seller.Faction, sale.Units);
     }
@@ -162,7 +168,7 @@ public sealed class KuoSupplyBridgeSystem :
         var cfg = BridgeConfigSnapshot.From(_settings);
         if (!cfg.Enabled || !cfg.BridgeSlaveLabour || !_supply.IsBound || !_supply.IsActive) return;
 
-        string? nodeId = ResolveCharacterNodeId(world, slaver);
+        string? nodeId = ResolveCharacterNodeId(world, slaver, customer);
         if (string.IsNullOrEmpty(nodeId)) return;
 
         int sellerFaction = world.Player.Faction;
@@ -260,60 +266,186 @@ public sealed class KuoSupplyBridgeSystem :
             _lastFiefdomSlaveExportHour[routeKey] = world.GameHours;
     }
 
-    string? ResolveSiteNodeId(string siteIdOrName)
+    string? ResolveTradeNodeId(World world, string? siteIdOrName, CharacterId sellerCharacter)
+    {
+        if (ResolveSiteNodeId(siteIdOrName) is { Length: > 0 } nodeId)
+            return nodeId;
+        return sellerCharacter.IsNone
+            ? null
+            : ResolveCharacterNodeId(world, slaver: null, fallbackCharacter: sellerCharacter);
+    }
+
+    string? ResolveSiteNodeId(string? siteIdOrName) =>
+        ResolveSiteNodeId(siteIdOrName, _supply.FindNodeByName, _supply.GetNodes(), _population?.Sites);
+
+    internal static string? ResolveSiteNodeId(
+        string? siteIdOrName,
+        Func<string, string?> findNodeByName,
+        IReadOnlyList<SupplyNodeSnapshot> nodes,
+        IReadOnlyList<TownSite>? sites = null)
     {
         if (string.IsNullOrWhiteSpace(siteIdOrName)) return null;
-        if (_supply.FindNodeByName(siteIdOrName) is { Length: > 0 } byName) return byName;
 
-        // Check direct match against SupplyWorld nodes.
-        var nodes = _supply.GetNodes();
+        // (a) Display name lookup via EconomyApi.FindNodeByName.
+        if (findNodeByName(siteIdOrName) is { Length: > 0 } byName) return byName;
+
+        // (b) Direct match or "town:<id>" match against SupplyWorld nodes (Fiefdom passes bare site.InstanceId).
+        string prefixed = siteIdOrName.StartsWith("town:", StringComparison.OrdinalIgnoreCase)
+            ? siteIdOrName
+            : $"town:{siteIdOrName}";
         for (int i = 0; i < nodes.Count; i++)
         {
-            if (string.Equals(nodes[i].NodeId, siteIdOrName, StringComparison.OrdinalIgnoreCase))
-                return nodes[i].NodeId;
+            string id = nodes[i].NodeId;
+            if (string.Equals(id, siteIdOrName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(id, prefixed, StringComparison.OrdinalIgnoreCase))
+                return id;
+        }
+
+        // (c) Fallback through PopulationData.Sites matching InstanceId or Town.Id.
+        if (sites is { Count: > 0 })
+        {
+            for (int i = 0; i < sites.Count; i++)
+            {
+                var s = sites[i];
+                bool match =
+                    (!string.IsNullOrEmpty(s.InstanceId) && string.Equals(s.InstanceId, siteIdOrName, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(s.Town?.Id) && string.Equals(s.Town.Id, siteIdOrName, StringComparison.OrdinalIgnoreCase));
+                if (!match) continue;
+
+                if (!string.IsNullOrEmpty(s.InstanceId))
+                {
+                    string instPrefixed = $"town:{s.InstanceId}";
+                    for (int j = 0; j < nodes.Count; j++)
+                    {
+                        if (string.Equals(nodes[j].NodeId, instPrefixed, StringComparison.OrdinalIgnoreCase))
+                            return nodes[j].NodeId;
+                    }
+                }
+
+                string? townName = s.Town?.Name;
+                if (!string.IsNullOrWhiteSpace(townName) && findNodeByName(townName) is { Length: > 0 } siteNodeId)
+                    return siteNodeId;
+            }
+        }
+
+        return null;
+    }
+
+    string? ResolveCharacterNodeId(World world, CharacterCold? slaver, CharacterId fallbackCharacter = default)
+    {
+        var sites = _population?.Sites;
+
+        // (a) Resolve directly via the character's squad town -> matching TownSite index -> Town.Name.
+        if (slaver != null && slaver.SquadId >= 0)
+        {
+            var squad = world.Squads.Find(slaver.SquadId);
+            if (squad != null && ResolveNodeIdForTownIndex(squad.Town, sites, _supply.FindNodeByName) is { Length: > 0 } bySquadTown)
+                return bySquadTown;
+        }
+
+        var pos = Vector3.Zero;
+        bool foundPos = false;
+        var chars = world.Characters;
+        var hot = chars.Previous;
+
+        // (b) Resolve via LastingId only when non-zero (unnamed NPC slavers often have LastingId == 0).
+        if (slaver != null && slaver.LastingId.Value != 0)
+        {
+            var cid = world.LastingIds.Find(slaver.LastingId);
+            if (!cid.IsNone && chars.TryResolveNext(cid, out int slot) && (uint)slot < (uint)hot.Length)
+            {
+                pos = hot[slot].Position;
+                foundPos = true;
+            }
+        }
+
+        // (c) Scan CharacterTable by reference identity for unnamed NPC slavers.
+        if (!foundPos && slaver != null)
+        {
+            int count = Math.Min(chars.Count, hot.Length);
+            for (int i = 0; i < count; i++)
+            {
+                if (ReferenceEquals(chars.Cold(i), slaver))
+                {
+                    pos = hot[i].Position;
+                    foundPos = true;
+                    break;
+                }
+            }
+        }
+
+        // (d) Optional fallback CharacterId (e.g. customer in OnNpcSlaveSold or sale.Seller.Character in Traded).
+        if (!foundPos && !fallbackCharacter.IsNone && chars.TryResolveNext(fallbackCharacter, out int fbSlot))
+        {
+            if (slaver == null)
+            {
+                var fbCold = chars.Cold(fbSlot);
+                if (fbCold != null && fbCold.SquadId >= 0)
+                {
+                    var fbSquad = world.Squads.Find(fbCold.SquadId);
+                    if (fbSquad != null && ResolveNodeIdForTownIndex(fbSquad.Town, sites, _supply.FindNodeByName) is { Length: > 0 } byFbTown)
+                        return byFbTown;
+                }
+            }
+            if ((uint)fbSlot < (uint)hot.Length)
+            {
+                pos = hot[fbSlot].Position;
+                foundPos = true;
+            }
+        }
+
+        if (!foundPos) return null;
+
+        // Match nearest TownSite within 600m first, then fall back to Supply Lines node coordinates.
+        if (sites is { Count: > 0 })
+        {
+            TownSite? nearest = null;
+            float bestD2 = 600f * 600f;
+            for (int i = 0; i < sites.Count; i++)
+            {
+                var s = sites[i];
+                float dx = s.Position.X - pos.X;
+                float dz = s.Position.Z - pos.Z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    nearest = s;
+                }
+            }
+
+            string? townName = nearest?.Town?.Name;
+            if (!string.IsNullOrWhiteSpace(townName) && _supply.FindNodeByName(townName) is { Length: > 0 } nid)
+                return nid;
+        }
+
+        return ResolveNearestSupplyNode(pos, _supply.GetNodes(), maxDistance: 600f);
+    }
+
+    internal static string? ResolveNodeIdForTownIndex(
+        int townIndex,
+        IReadOnlyList<TownSite>? sites,
+        Func<string, string?> findNodeByName)
+    {
+        if (townIndex < 0 || sites is not { Count: > 0 }) return null;
+        for (int i = 0; i < sites.Count; i++)
+        {
+            if (sites[i].Index != townIndex) continue;
+            string? townName = sites[i].Town?.Name;
+            return !string.IsNullOrWhiteSpace(townName) && findNodeByName(townName) is { Length: > 0 } nid
+                ? nid
+                : null;
         }
         return null;
     }
 
-    string? ResolveCharacterNodeId(World world, CharacterCold slaver)
+    internal static string? ResolveNearestSupplyNode(
+        Vector3 pos,
+        IReadOnlyList<SupplyNodeSnapshot> nodes,
+        float maxDistance = 600f)
     {
-        if (_population?.Sites is not { Count: > 0 } sites) return null;
-        var pos = Vector3.Zero;
-        bool foundPos = false;
-
-        var cid = world.LastingIds.Find(slaver.LastingId);
-        if (!cid.IsNone && world.Characters.TryResolveNext(cid, out int slot) && (uint)slot < (uint)world.Characters.Previous.Length)
-        {
-            pos = world.Characters.Previous[slot].Position;
-            foundPos = true;
-        }
-        if (!foundPos) return null;
-
-        // Find nearest TownSite within 600m and match to a Supply Lines node.
-        TownSite? nearest = null;
-        float bestD2 = 600f * 600f;
-        for (int i = 0; i < sites.Count; i++)
-        {
-            var s = sites[i];
-            float dx = s.Position.X - pos.X;
-            float dz = s.Position.Z - pos.Z;
-            float d2 = dx * dx + dz * dz;
-            if (d2 < bestD2)
-            {
-                bestD2 = d2;
-                nearest = s;
-            }
-        }
-        if (nearest == null) return null;
-
-        string? townName = nearest.Town?.Name;
-        if (!string.IsNullOrWhiteSpace(townName) && _supply.FindNodeByName(townName) is { Length: > 0 } nid)
-            return nid;
-
-        // Coordinate fallback against Supply Lines nodes.
-        var nodes = _supply.GetNodes();
         string? bestNode = null;
-        double bestNodeD2 = 600.0 * 600.0;
+        double bestNodeD2 = (double)maxDistance * maxDistance;
         for (int i = 0; i < nodes.Count; i++)
         {
             var n = nodes[i];
@@ -417,11 +549,12 @@ public sealed class KuoSupplyBridgeSystem :
             var cold = world.Characters.Cold(slot);
             if (cold == null || cold.IsPlayer) return false;
             if ((uint)slot >= (uint)world.Characters.Previous.Length || !world.Characters.Previous[slot].Alive) return false;
-            // Keep only while actually held inside a cage.
+            // Keep only while actually held inside a cage and not enslaved as a worker by the cage owner.
             var cages = world.Fixtures.Cages;
             for (int i = 0; i < cages.Count; i++)
             {
-                if (cages[i].Occupant == cid) return true;
+                if (cages[i].Occupant != cid) continue;
+                return cold.SlaveState == 0 || cold.SlaveOwner != cages[i].Owner;
             }
             return false;
         });

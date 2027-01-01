@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>KuoSupplyBridge</AssemblyName>
     <RootNamespace>KuoSupplyBridge</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <Description>Client + server C# bridge hooking KUO: Standalone, PZA's Supply Lines, The Wasteland Remembers, PZA's Service Record, Open Arms, and Fiefdom (dynamic slave labour market, Mark for Sale cage UI, and active-participation war contracts).</Description>
   </PropertyGroup>
 

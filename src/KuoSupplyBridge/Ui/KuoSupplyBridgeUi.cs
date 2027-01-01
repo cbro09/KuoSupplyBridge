@@ -52,6 +52,7 @@ public sealed class KuoSupplyBridgeUi : IUiExtension
         }
 
         if (occ is null || occ.IsPlayer || occ.LastingId.Value == 0) yield break;
+        if (IsOwnedTownSlave(snap, matched.Owner, occ)) yield break;
 
         ulong lid = occ.LastingId.Value;
         string siteId = b.SiteId;
@@ -61,7 +62,7 @@ public sealed class KuoSupplyBridgeUi : IUiExtension
         string caption = marked ? "Queued for Sale (Cancel)" : "Mark for Sale";
         string tooltip = marked
             ? $"{occ.Name} is explicitly queued for sale on outgoing Fiefdom caravans bound for Slaver NPC towns. Click to cancel and keep them safe.{ratesText}"
-            : $"Queue {occ.Name} for export on outgoing Fiefdom caravans bound for Slaver NPC towns (recruits and unmarked captives are never sold).{ratesText}";
+            : $"Queue {occ.Name} for export on outgoing Fiefdom caravans bound for Slaver NPC towns (recruits, enslaved town workers, Open Arms desk captives, and unmarked captives are never sold).{ratesText}";
 
         yield return new UiBuildingAction(
             caption,
@@ -70,6 +71,21 @@ public sealed class KuoSupplyBridgeUi : IUiExtension
         {
             Priority = 50,
         };
+    }
+
+    static bool IsOwnedTownSlave(WorldSnapshot snap, int cageOwnerFaction, CharacterSnapshot occ)
+    {
+        if (occ.Slave is not { State: not 0 } sv) return false;
+        if (string.IsNullOrEmpty(sv.Owner) || snap.HumanFactions is not { Count: > 0 } humans) return false;
+
+        for (int i = 0; i < humans.Count; i++)
+        {
+            var hf = humans[i];
+            if (hf.Index != cageOwnerFaction) continue;
+            return string.Equals(sv.Owner, hf.Name, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(sv.Owner, hf.Id, StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
     }
 
     static string FormatRatesTooltip()

@@ -141,10 +141,14 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
                         }
                     }
                     workHours += townHours;
-                    if (townHours > 0 && townEntry.Key?.ToString() is { Length: > 0 } townKey)
+                    if (townHours > 0 && townEntry.Key is not null)
                     {
-                        byTown ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-                        byTown[townKey] = byTown.GetValueOrDefault(townKey) + townHours;
+                        string? townKey = ResolveOpenArmsTownKey(_world, townEntry.Key);
+                        if (!string.IsNullOrEmpty(townKey))
+                        {
+                            byTown ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                            byTown[townKey] = byTown.GetValueOrDefault(townKey) + townHours;
+                        }
                     }
                     if (dt.GetProperty("Held", AnyInstance)?.GetValue(townDay) is int hCount && hCount > 0)
                         held += hCount;
@@ -163,5 +167,22 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
         {
             return null;
         }
+    }
+
+    internal static string? ResolveOpenArmsTownKey(World? world, object rawKey)
+    {
+        if (rawKey is int townNum)
+        {
+            string? resolved = world?.Buildings.FindTown(townNum)?.Name;
+            return !string.IsNullOrWhiteSpace(resolved) ? resolved : townNum.ToString();
+        }
+        string? text = rawKey.ToString();
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (world != null && int.TryParse(text, out int parsed))
+        {
+            string? resolved = world.Buildings.FindTown(parsed)?.Name;
+            if (!string.IsNullOrWhiteSpace(resolved)) return resolved;
+        }
+        return text;
     }
 }

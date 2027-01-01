@@ -16,12 +16,16 @@ public static class SlaveTradePatches
 
     static volatile bool _sellInstalled;
     static volatile bool _buyInstalled;
+    static volatile bool _donateGuardInstalled;
+    [ThreadStatic]
+    static int _donateRecruitDepth;
     static MethodInfo? _salePriceMethod;
     static Action<World, CharacterCold, CharacterCold, CharacterId>? _onSold;
     static Action<World, CharacterCold>? _onBought;
 
     public static bool IsSellPatchInstalled => _sellInstalled;
     public static bool IsBuyPatchInstalled => _buyInstalled;
+    public static bool IsDonateGuardInstalled => _donateGuardInstalled;
     public static bool IsInstalled => _sellInstalled || _buyInstalled;
 
     public static long GetBaseSalePrice(CharacterCold captive, long fallback = 400)
@@ -78,6 +82,23 @@ public static class SlaveTradePatches
                 }
             }
 
+            if (!_donateGuardInstalled)
+            {
+                var ds = typeof(World).Assembly.GetType("Meitou.Simulation.Dialogue.DialogueSystem");
+                var donate = ds?.GetMethod("DonateRecruit", AnyInstance, [typeof(World), typeof(CharacterCold), typeof(CharacterCold), typeof(CharacterId)]);
+                if (donate != null)
+                {
+                    var pre = typeof(SlaveTradePatches).GetMethod(nameof(DonateRecruitPrefix), BindingFlags.NonPublic | BindingFlags.Static)!;
+                    var fin = typeof(SlaveTradePatches).GetMethod(nameof(DonateRecruitFinalizer), BindingFlags.NonPublic | BindingFlags.Static)!;
+                    harmony.Patch(donate, prefix: new HarmonyMethod(pre), finalizer: new HarmonyMethod(fin));
+                    _donateGuardInstalled = true;
+                }
+                else
+                {
+                    log("slave-trade patch: warning — DialogueSystem.DonateRecruit signature not found (recruit donation guard inactive).");
+                }
+            }
+
             if (!_buyInstalled)
             {
                 var buy = ct.GetMethod("BuyFree", AnyInstance, [typeof(World), typeof(int), typeof(CharacterCold), typeof(CharacterCold), typeof(CharacterId)]);
@@ -94,7 +115,7 @@ public static class SlaveTradePatches
             }
 
             if (_sellInstalled || _buyInstalled)
-                log($"slave-trade patches active (sell={_sellInstalled}, buy={_buyInstalled})");
+                log($"slave-trade patches active (sell={_sellInstalled}, buy={_buyInstalled}, donateGuard={_donateGuardInstalled})");
 
             return _sellInstalled && _buyInstalled;
         }
@@ -105,8 +126,19 @@ public static class SlaveTradePatches
         }
     }
 
+    internal static void DonateRecruitPrefix() => _donateRecruitDepth++;
+
+    internal static Exception? DonateRecruitFinalizer(Exception? __exception)
+    {
+        if (_donateRecruitDepth > 0) _donateRecruitDepth--;
+        return __exception;
+    }
+
+    internal static bool IsInDonateRecruit => _donateRecruitDepth > 0;
+
     static void SellPostfix(World world, CharacterCold c, CharacterCold slaver, CharacterId customer)
     {
+        if (_donateRecruitDepth > 0) return;
         try
         {
             _onSold?.Invoke(world, c, slaver, customer);

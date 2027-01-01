@@ -478,7 +478,8 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
 
     public static bool IsFoodGood(string? good) =>
         good is not null &&
-        (string.Equals(good, "grain", StringComparison.OrdinalIgnoreCase) ||
+        ((good.Length > 5 && good.StartsWith("food.", StringComparison.OrdinalIgnoreCase)) ||
+         string.Equals(good, "grain", StringComparison.OrdinalIgnoreCase) ||
          string.Equals(good, "rice", StringComparison.OrdinalIgnoreCase) ||
          string.Equals(good, "cactus", StringComparison.OrdinalIgnoreCase) ||
          string.Equals(good, "meat", StringComparison.OrdinalIgnoreCase) ||

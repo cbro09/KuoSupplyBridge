@@ -5,7 +5,7 @@ Thin, zero-compile-dependency **client + server** (`"serverOnly": false`, `"apiV
 ## Features
 
 - **In-game `Mark for Sale` cage button *(v0.4.0)*** — click any occupied cage you own and toggle **`Mark for Sale`** / **`Queued for Sale (Cancel)`** (MP-synced command + snapshot extra). Shows the top 3 Slaver NPC towns and their live labour payout multipliers right in the tooltip. **Only** captives you explicitly mark are ever exported — recruits, working slaves, and unmarked prisoners are never touched.
-- **Dynamic slave labour market *(v0.4.0)*** — hooks NPC Slave Shop sales (`CharacterTrading.Sell`) and purchases (`BuyFree`) directly into Supply Lines `Good.Labour` stock (`+1.0` per sale, `-1.0` per purchase to block buy/resell loops) using a live scarcity curve computed from `Node.Stock[Labour] / SupplyWorld.Cap(node, Labour)` (`0%` starved → **`2.00×`**, `50%` balanced → **`1.00×`**, `100%` flooded → **`0.60×`**, honouring `SupplyWorld.PriceMultiplier` if a future Supply Lines release prices `Labour` directly).
+- **Dynamic slave labour market *(v0.4.0)*** — hooks NPC Slave Shop sales (`CharacterTrading.Sell`, skipping recruit donations) and purchases (`BuyFree`) directly into Supply Lines `Good.Labour` stock (`+1.0` per sale, `-1.0` per purchase to block buy/resell loops) using a live scarcity curve computed from `Node.Stock[Labour] / SupplyWorld.Cap(node, Labour)` (`0%` starved → **`2.00×`**, `50%` balanced → **`1.00×`**, `100%` flooded → **`0.60×`**, honouring `SupplyWorld.PriceMultiplier` if a future Supply Lines release prices `Labour` directly). Supply Lines initializes `Good.Labour` stock to `0.0` on new worlds, so slaver towns naturally open eager for labour (`2.00×`) and drop toward `0.60×` as slaves are sold.
 - **Fiefdom caravan marked-slave export *(v0.4.0)*** — when your Fiefdom trader caravan visits a Slaver NPC town (`Profile.Slaver = true`), it automatically exports up to `MaxSlavesPerCaravanTrip` (default 4) captives you marked `Mark for Sale` in that town's cages at the destination's live labour multiplier, cleanly releasing them from cages & slave state before paying your clan purse and recording `kuo_fiefdom_slave_export` in the Supply Ledger.
 - **Zero-free-money contract verification *(v0.4.0)*** — `RequireActiveParticipation` defaults to **`true`**:
   - `Siege Relief` & `Supply Crisis` require a clan to **actually sell food** (`≥ MinFoodUnitsForRelief`, default 5 units, non-buyback via `ITradeObserver.Traded` or your Fiefdom food caravan via `FiefdomApi.RegisterCaravanSaleHandler`) into the town. Standing nearby or owning an unrelated Fiefdom earns **0 Cats**.
@@ -64,20 +64,20 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 
 ### Dedicated Server (Pelican / Linux) + Clients
 
-Extract `KuoSupplyBridge-v0.4.0-workshop.zip` (or `KuoSupplyBridge-v0.4.0-pelican.zip`) into `mods/KuoSupplyBridge/` on **both the dedicated server** (`/home/container/mods/KuoSupplyBridge/` or your mounted workshop/mods path) **and every player's PC** (`Kenshi/mods/KuoSupplyBridge/`), and add `KuoSupplyBridge.mod` at the end of `mods.cfg`.
+Extract `KuoSupplyBridge-v0.4.1-workshop.zip` (or `KuoSupplyBridge-v0.4.1-pelican.zip`) into `mods/KuoSupplyBridge/` on **both the dedicated server** (`/home/container/mods/KuoSupplyBridge/` or your mounted workshop/mods path) **and every player's PC** (`Kenshi/mods/KuoSupplyBridge/`), and add `KuoSupplyBridge.mod` at the end of `mods.cfg`.
 
 > **Upgrading from v0.3.x?** Delete the old server-only copy from `<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/` so it is not loaded twice! Save format v7 reads v1–v6 saves cleanly.
 
 ### Solo / Listen Host / Steam Workshop
 
-Extract `KuoSupplyBridge-v0.4.0-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes the empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms", "Fiefdom"]` in `meitou.json`) and enable it in the Meitou launcher.
+Extract `KuoSupplyBridge-v0.4.1-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes the empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms", "fiefdom"]` in `meitou.json`) and enable it in the Meitou launcher.
 
 ### Verify on First Boot
 
 On **dedicated servers**, check `<MEITOU_DATA_DIR>/logs/log.txt` (e.g. `data/logs/log.txt`) after the world ticks for the startup and one-time link summary lines:
 
 ```text
-[cb.kuosupplybridge] initialized (serverOnly=false, apiVersion=11, version=0.4.0)
+[cb.kuosupplybridge] initialized (serverOnly=false, apiVersion=11, version=0.4.1)
 [cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, multi-clan-career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks + labour pricing + item classification (active=True, deep=True, labour=True) | TWR: linked to WastelandApi v11 (...) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions) (active=True) | Fiefdom: linked to Fiefdom (caravan-sales, prisoner-export) | armyPatch=True | slavePatch=True
 ```
 

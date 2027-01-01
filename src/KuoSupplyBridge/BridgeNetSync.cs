@@ -9,7 +9,7 @@ namespace KuoSupplyBridge;
 /// Player command toggling whether a specific caged captive is explicitly queued for sale
 /// on Fiefdom caravans bound for Slaver NPC towns.
 /// </summary>
-public sealed record ToggleMarkForSaleCommand(ulong CaptiveLastingId, string CageSiteId) : SimCommand;
+public sealed record ToggleMarkForSaleCommand(ulong CaptiveLastingId, string CageSiteId) : SimCommand, IPausedCommand;
 
 /// <summary>
 /// Replicated snapshot extra carrying the server-authoritative Mark-for-Sale queue

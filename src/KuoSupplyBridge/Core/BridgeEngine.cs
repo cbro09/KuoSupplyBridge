@@ -1085,14 +1085,7 @@ public sealed class BridgeEngine
                     double units = Math.Min(4.0, Math.Floor(pending / 8.0));
                     pending -= units * 8.0;
 
-                    var targetNode = nodes.FirstOrDefault(n =>
-                                         n.Active &&
-                                         (string.Equals(n.NodeId, townKey, StringComparison.OrdinalIgnoreCase) ||
-                                          string.Equals(n.NodeId, $"town:{townKey}", StringComparison.OrdinalIgnoreCase) ||
-                                          string.Equals(n.Name, townKey, StringComparison.OrdinalIgnoreCase)))
-                                     ?? nodes.FirstOrDefault(n =>
-                                         n.Active && (n.IsPlayerBase || string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase)))
-                                     ?? nodes.FirstOrDefault(n => n.Active);
+                    var targetNode = SelectOpenArmsTargetNode(nodes, townKey);
                     if (targetNode != null)
                     {
                         double added = _supply.AddStock(targetNode.NodeId, "labour", units);
@@ -1114,9 +1107,7 @@ public sealed class BridgeEngine
                     double units = Math.Min(4.0, Math.Floor(_openArmsPendingHours / 8.0));
                     _openArmsPendingHours -= units * 8.0;
 
-                    var targetNode = nodes.FirstOrDefault(n =>
-                                         n.Active && (n.IsPlayerBase || string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase)))
-                                     ?? nodes.FirstOrDefault(n => n.Active);
+                    var targetNode = SelectOpenArmsTargetNode(nodes, townKey: null);
                     if (targetNode != null)
                     {
                         double added = _supply.AddStock(targetNode.NodeId, "labour", units);
@@ -1133,6 +1124,42 @@ public sealed class BridgeEngine
             Stats.OpenArmsRebellions++;
         }
         _lastOpenArmsRebels = snap.ActiveRebels;
+    }
+
+    internal static SupplyNodeSnapshot? SelectOpenArmsTargetNode(
+        IReadOnlyList<SupplyNodeSnapshot> nodes,
+        string? townKey)
+    {
+        static bool IsFiefdomCounted(SupplyNodeSnapshot n) =>
+            string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(townKey))
+        {
+            static bool MatchesKey(SupplyNodeSnapshot n, string key) =>
+                string.Equals(n.NodeId, key, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n.NodeId, $"town:{key}", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n.Name, key, StringComparison.OrdinalIgnoreCase);
+
+            var exactNonCounted = nodes.FirstOrDefault(n => n.Active && !IsFiefdomCounted(n) && MatchesKey(n, townKey));
+            if (exactNonCounted != null) return exactNonCounted;
+        }
+
+        // Prefer non-counted player bases (SupplyWorld.AddStock returns 0 on Counted != null nodes).
+        var nonCountedBase = nodes.FirstOrDefault(n => n.Active && n.IsPlayerBase && !IsFiefdomCounted(n));
+        if (nonCountedBase != null) return nonCountedBase;
+
+        if (!string.IsNullOrWhiteSpace(townKey))
+        {
+            var exactCounted = nodes.FirstOrDefault(n =>
+                n.Active &&
+                (string.Equals(n.NodeId, townKey, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(n.NodeId, $"town:{townKey}", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(n.Name, townKey, StringComparison.OrdinalIgnoreCase)));
+            if (exactCounted != null) return exactCounted;
+        }
+
+        return nodes.FirstOrDefault(n => n.Active && IsFiefdomCounted(n))
+               ?? nodes.FirstOrDefault(n => n.Active);
     }
 
     void AwardCappedCareerMerit(BridgeConfigSnapshot cfg, int currentDay, WarContract c, IReadOnlyList<int> recipients)

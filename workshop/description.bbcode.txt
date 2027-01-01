@@ -3,7 +3,7 @@
 
 [hr][/hr]
 
-[h2]What It Does (v0.4.0)[/h2]
+[h2]What It Does (v0.4.1)[/h2]
 [b]KuoSupplyBridge[/b] connects the living world systems in your MeitouClient modpack into one seamless, balanced, server-authoritative loop with zero compile-time dependencies:
 
 [list]

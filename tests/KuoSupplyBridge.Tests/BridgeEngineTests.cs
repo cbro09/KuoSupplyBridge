@@ -1,8 +1,14 @@
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using HarmonyLib;
 using KuoSupplyBridge.Adapters;
 using KuoSupplyBridge.Core;
+using Meitou.Data.Gameplay;
+using Meitou.Data.World;
+using Meitou.Simulation;
+using Meitou.Simulation.Population;
 using Xunit;
 
 namespace KuoSupplyBridge.Tests;
@@ -1637,6 +1643,130 @@ public sealed class BridgeEngineTests
         fromV6.Read(msV6);
         Assert.Equal(9, fromV6.MeritAwardedTodayByFaction[2]);
         Assert.Empty(fromV6.MarkedForSale);
+    }
+
+    [Fact]
+    public void MarkForSale_CommandAndSystem_ImplementPausedInterfaces()
+    {
+        Assert.True(typeof(IPausedCommand).IsAssignableFrom(typeof(ToggleMarkForSaleCommand)));
+        Assert.True(typeof(IPausedCommandHandler).IsAssignableFrom(typeof(KuoSupplyBridgeSystem)));
+    }
+
+    [Fact]
+    public void MeitouManifest_HasVersion041_AndLowercaseFiefdomLoadAfter()
+    {
+        Assert.Equal("0.4.1", KuoSupplyBridgeMod.VersionString);
+
+        string manifestPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "KuoSupplyBridge", "meitou.json"));
+        Assert.True(File.Exists(manifestPath), $"Missing manifest at {manifestPath}");
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var root = doc.RootElement;
+        Assert.Equal("0.4.1", root.GetProperty("version").GetString());
+
+        var loadAfter = root.GetProperty("loadAfter").EnumerateArray().Select(e => e.GetString()).ToList();
+        Assert.Contains("fiefdom", loadAfter);
+        Assert.DoesNotContain("Fiefdom", loadAfter);
+    }
+
+    [Fact]
+    public void SiteAndTownResolutionHelpers_HandleEdgeCases()
+    {
+        var nodes = new List<SupplyNodeSnapshot>
+        {
+            new("town:squin", "shek_kingdom", Active: true, IsPlayerBase: false, 0.8, 0.7, 20, 10, Name: "Squin", X: 100, Z: 100),
+            new("town:player", "player", Active: true, IsPlayerBase: true, 0.9, 0.9, 10, 5, Name: "Base", X: 105, Z: 105),
+            new("town:dead", "shek_kingdom", Active: false, IsPlayerBase: false, 0.0, 0.0, 0, 0, Name: "Ruins", X: 101, Z: 101),
+            new("town:far", "holy_nation", Active: true, IsPlayerBase: false, 0.8, 0.7, 30, 15, Name: "Stack", X: 1200, Z: 1200),
+        };
+        string? FindByName(string name) => name.Equals("Squin", StringComparison.OrdinalIgnoreCase) ? "town:squin" : null;
+
+        // ResolveSiteNodeId edge cases (incl. Fiefdom bare InstanceId and TownSite Town.Id fallback)
+        Assert.Null(KuoSupplyBridgeSystem.ResolveSiteNodeId(null, FindByName, nodes));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveSiteNodeId("   ", FindByName, nodes));
+        Assert.Equal("town:squin", KuoSupplyBridgeSystem.ResolveSiteNodeId("squin", FindByName, nodes));
+        Assert.Equal("town:far", KuoSupplyBridgeSystem.ResolveSiteNodeId("TOWN:FAR", FindByName, nodes));
+        Assert.Equal("town:far", KuoSupplyBridgeSystem.ResolveSiteNodeId("far", _ => null, nodes));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveSiteNodeId("raw_building_1234", FindByName, nodes));
+
+        // ResolveNodeIdForTownIndex & Town.Id fallback (non-sequential TownSite.Index values)
+        var squinData = new TownData { Id = "town_squin", Name = "Squin" };
+        var unknownData = new TownData { Id = "town_nowhere", Name = "Nowhere" };
+        var sites = new List<TownSite>
+        {
+            new(Index: 7, Record: squinData, Position: new Vector3(100, 0, 100), Zone: default),
+            new(Index: 12, Record: unknownData, Position: new Vector3(500, 0, 500), Zone: default),
+        };
+        Assert.Equal("town:squin", KuoSupplyBridgeSystem.ResolveSiteNodeId("town_squin", FindByName, nodes, sites));
+        Assert.Equal("town:squin", KuoSupplyBridgeSystem.ResolveNodeIdForTownIndex(7, sites, FindByName));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveNodeIdForTownIndex(12, sites, FindByName));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveNodeIdForTownIndex(99, sites, FindByName));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveNodeIdForTownIndex(-1, sites, FindByName));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveNodeIdForTownIndex(7, null, FindByName));
+
+        // ResolveNearestSupplyNode skips player bases & inactive nodes and enforces 600m radius
+        Assert.Equal("town:squin", KuoSupplyBridgeSystem.ResolveNearestSupplyNode(new Vector3(102, 0, 102), nodes, maxDistance: 600f));
+        Assert.Null(KuoSupplyBridgeSystem.ResolveNearestSupplyNode(new Vector3(600, 0, 600), nodes, maxDistance: 600f));
+        Assert.Equal("town:far", KuoSupplyBridgeSystem.ResolveNearestSupplyNode(new Vector3(1190, 0, 1200), nodes, maxDistance: 600f));
+    }
+
+    [Fact]
+    public void IsFoodGood_AcceptsPrefixedAndBareFoodKeys_RejectsNonFood()
+    {
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("food.grain"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("food.rice"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("food.cactus"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("food.meat"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("food.fruit"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("FOOD.GRAIN"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("grain"));
+        Assert.True(SupplyLinesReflectionSink.IsFoodGood("food"));
+
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood("food."));
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood("arms"));
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood("iron"));
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood("materials"));
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood("labour"));
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood(""));
+        Assert.False(SupplyLinesReflectionSink.IsFoodGood(null));
+    }
+
+    [Fact]
+    public void OpenArmsTargetNode_PrefersNonCountedPlayerBase_FallsBackSafely()
+    {
+        var fiefdomCounted = new SupplyNodeSnapshot("town:keep", "player", Active: true, IsPlayerBase: true, 0.8, 0.7, 20, 10, Name: "Keep", CountedFrom: "fiefdom");
+        var plainBase = new SupplyNodeSnapshot("town:farm", "player", Active: true, IsPlayerBase: true, 0.8, 0.7, 12, 6, Name: "Farm");
+        var npcTown = new SupplyNodeSnapshot("town:squin", "shek_kingdom", Active: true, IsPlayerBase: false, 0.8, 0.7, 30, 15, Name: "Squin");
+
+        // Prefers non-counted player base even when townKey matches a Fiefdom-counted node.
+        var picked = BridgeEngine.SelectOpenArmsTargetNode([fiefdomCounted, plainBase, npcTown], "Keep");
+        Assert.Equal("town:farm", picked?.NodeId);
+
+        // Falls back cleanly to matching Fiefdom-counted node when no non-counted player base exists.
+        var countedOnly = BridgeEngine.SelectOpenArmsTargetNode([fiefdomCounted, npcTown], "Keep");
+        Assert.Equal("town:keep", countedOnly?.NodeId);
+
+        // Without a townKey, still prefers non-counted player base.
+        var fallback = BridgeEngine.SelectOpenArmsTargetNode([npcTown, fiefdomCounted, plainBase], townKey: null);
+        Assert.Equal("town:farm", fallback?.NodeId);
+    }
+
+    [Fact]
+    public void DonateRecruitGuard_TracksNestedDepthAndPreservesException()
+    {
+        Assert.False(SlaveTradePatches.IsInDonateRecruit);
+        SlaveTradePatches.DonateRecruitPrefix();
+        Assert.True(SlaveTradePatches.IsInDonateRecruit);
+        SlaveTradePatches.DonateRecruitPrefix();
+        Assert.True(SlaveTradePatches.IsInDonateRecruit);
+
+        var ex = new InvalidOperationException("boom");
+        Assert.Same(ex, SlaveTradePatches.DonateRecruitFinalizer(ex));
+        Assert.True(SlaveTradePatches.IsInDonateRecruit);
+
+        Assert.Null(SlaveTradePatches.DonateRecruitFinalizer(null));
+        Assert.False(SlaveTradePatches.IsInDonateRecruit);
     }
 
     sealed class MultiClanKuoSource : IKuoSource

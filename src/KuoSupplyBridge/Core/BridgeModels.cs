@@ -142,6 +142,9 @@ public sealed class BridgeSettings
     [Setting("Bridge Open Arms labour", Server = true, Hint = "Converts Open Arms slave work hours into Supply Lines labour stock and notes rebellions in TWR Squad History.")]
     public bool BridgeOpenArms { get; set; } = true;
 
+    [Setting("Split multi-clan rewards", Server = true, Hint = "Splits wartime contract Cats evenly when multiple player clans participate in the same contract (turn off to pay each participating clan in full).")]
+    public bool SplitMultiClanRewards { get; set; } = true;
+
     [Setting("Log daily summary", Server = true, Hint = "Writes a concise daily bridge telemetry line to the server log.")]
     public bool DailyLog { get; set; } = true;
 }
@@ -174,7 +177,8 @@ public sealed record WarContract(
     int ExpiryDay,
     double TargetFed,
     int RewardCats,
-    bool PlayerInvolved);
+    bool PlayerInvolved,
+    IReadOnlyList<int>? ParticipatingFactions = null);
 
 public sealed record AssaultSnapshot(
     string Nation,
@@ -238,7 +242,8 @@ public sealed record OpenArmsSnapshot(
     int HeldCaptives,
     int RestlessCaptives,
     int ActiveRebels,
-    long Day);
+    long Day,
+    IReadOnlyDictionary<string, double>? WorkHoursByTown = null);
 
 public sealed record TrackedAssault(
     string Key,
@@ -310,7 +315,8 @@ public sealed record BridgeConfigSnapshot(
     int ContractOutlawRewardCats = 2500,
     bool BridgeDiplomacyAndLeaders = true,
     bool BridgeServiceRecord = true,
-    bool BridgeOpenArms = true)
+    bool BridgeOpenArms = true,
+    bool SplitMultiClanRewards = true)
 {
     public static BridgeConfigSnapshot From(BridgeSettings s) => new(
         s.Enabled,
@@ -357,7 +363,8 @@ public sealed record BridgeConfigSnapshot(
         Math.Clamp(s.ContractOutlawRewardCats, 0, 25000),
         s.BridgeDiplomacyAndLeaders,
         s.BridgeServiceRecord,
-        s.BridgeOpenArms);
+        s.BridgeOpenArms,
+        s.SplitMultiClanRewards);
 }
 
 public sealed class BridgeStats
@@ -413,6 +420,7 @@ public interface IKuoSource
     IReadOnlyList<ChronicleNewsSnapshot> GetChronicleNews() => [];
     string? FindNationForFaction(string factionId) => null;
     int AwardCareerMerit(string nationKey, int delta, string reason) => 0;
+    int AwardCareerMeritForFaction(int factionIndex, string nationKey, int delta, string reason) => AwardCareerMerit(nationKey, delta, reason);
 }
 
 public interface ISupplySink
@@ -460,6 +468,11 @@ public interface IPlayerContext
     bool IsAnyPlayerNear(float x, float z, double radius);
     bool PayCats(long cats);
     bool AdjustFactionRelation(string factionIdOrName, float delta) => false;
+    IReadOnlyList<int> GetNearbyPlayerFactions(float x, float z, double radius) => IsAnyPlayerNear(x, z, radius) ? [-1] : [];
+    IReadOnlyList<int> GetActivePlayerFactions() => [-1];
+    bool PayCatsToFaction(int factionIndex, long cats) => PayCats(cats);
+    bool AdjustFactionRelationForFaction(int factionIndex, string factionIdOrName, float delta) => AdjustFactionRelation(factionIdOrName, delta);
+    int ResolveFactionIndex(string factionIdOrName) => -1;
 }
 
 public interface IServiceRecordSource

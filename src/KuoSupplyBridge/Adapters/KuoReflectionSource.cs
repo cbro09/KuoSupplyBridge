@@ -48,6 +48,7 @@ public sealed class KuoReflectionSource : IKuoSource
     PropertyInfo? _factsFileProp;
     PropertyInfo? _nationsByKeyProp;
     MethodInfo? _careerEarnMethod;
+    MethodInfo? _awardCareerMeritForFactionMethod;
 
     bool _triedBind;
     bool _bound;
@@ -132,6 +133,10 @@ public sealed class KuoReflectionSource : IKuoSource
                 ps[1].ParameterType == typeof(string) &&
                 ps[2].ParameterType == typeof(int) &&
                 ps[3].ParameterType == typeof(string));
+            _awardCareerMeritForFactionMethod = _politicsType.GetMethod(
+                "AwardCareerMeritForFaction",
+                AnyInstance,
+                [typeof(int), typeof(string), typeof(int), typeof(string)]);
 
             if (_assaultsProp == null || _ledgerProp == null)
             {
@@ -144,6 +149,7 @@ public sealed class KuoReflectionSource : IKuoSource
             if (_gameProp != null && _atWarAnyMethod != null && _addLossMethod != null) caps.Add("attrition");
             if (_pressureField != null) caps.Add("ambushes");
             if (_careerField != null && _careerEarnMethod != null && _gameProp != null) caps.Add("career");
+            if (_awardCareerMeritForFactionMethod != null) caps.Add("multi-clan-career");
             if (_factsFileProp != null && _restingMethod != null) caps.Add("diplomacy");
             if (_chronicleNewsProp != null) caps.Add("news");
             _status = caps.Count > 0
@@ -433,6 +439,24 @@ public sealed class KuoReflectionSource : IKuoSource
         {
             return 0;
         }
+    }
+
+    public int AwardCareerMeritForFaction(int factionIndex, string nationKey, int delta, string reason)
+    {
+        if (!_bound || delta <= 0 || string.IsNullOrWhiteSpace(nationKey)) return 0;
+        if (_awardCareerMeritForFactionMethod != null && factionIndex >= 0 && CurrentPolitics() is { } p)
+        {
+            try
+            {
+                var res = _awardCareerMeritForFactionMethod.Invoke(p, [factionIndex, nationKey, delta, reason ?? "for wartime service"]);
+                return res is int n && n > 0 ? n : 0;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return 0;
+            }
+        }
+        return AwardCareerMerit(nationKey, delta, reason);
     }
 
     string ResolveNodeId(object? chronicle, string townRecordId)

@@ -13,7 +13,7 @@ namespace KuoSupplyBridge;
 public sealed class KuoSupplyBridgeMod : IMod
 {
     public const string Id = "cb.kuosupplybridge";
-    public const string VersionString = "0.3.0";
+    public const string VersionString = "0.3.1";
     static volatile KuoSupplyBridgeSystem? s_current;
 
     public void Initialize(ModContext context)

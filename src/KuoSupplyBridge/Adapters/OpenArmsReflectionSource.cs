@@ -116,6 +116,7 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
             int held = 0;
             int restless = 0;
             long day = currentDay >= 0 ? currentDay : (_world != null ? (long)Math.Floor(_world.GameHours / 24.0) : 0);
+            Dictionary<string, double>? byTown = null;
 
             if (_prisonerSys != null && _recordsProp?.GetValue(_prisonerSys) is { } records &&
                 _townsProp?.GetValue(records) is IDictionary towns)
@@ -129,14 +130,21 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
                     if (townDay == null) continue;
 
                     activeOutposts++;
+                    double townHours = 0;
                     var dt = townDay.GetType();
                     if (dt.GetProperty("Hours", AnyInstance)?.GetValue(townDay) is IDictionary hoursMap)
                     {
                         foreach (DictionaryEntry h in hoursMap)
                         {
                             if (h.Value is double d && double.IsFinite(d) && d > 0)
-                                workHours += d;
+                                townHours += d;
                         }
+                    }
+                    workHours += townHours;
+                    if (townHours > 0 && townEntry.Key?.ToString() is { Length: > 0 } townKey)
+                    {
+                        byTown ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                        byTown[townKey] = byTown.GetValueOrDefault(townKey) + townHours;
                     }
                     if (dt.GetProperty("Held", AnyInstance)?.GetValue(townDay) is int hCount && hCount > 0)
                         held += hCount;
@@ -149,7 +157,7 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
             if (_rebellionSys != null && _rebelsProp?.GetValue(_rebellionSys) is ICollection rebelCol)
                 rebels = rebelCol.Count;
 
-            return new OpenArmsSnapshot(workHours, activeOutposts, held, restless, rebels, day);
+            return new OpenArmsSnapshot(workHours, activeOutposts, held, restless, rebels, day, byTown);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

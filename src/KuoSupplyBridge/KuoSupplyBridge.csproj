@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>KuoSupplyBridge</AssemblyName>
     <RootNamespace>KuoSupplyBridge</RootNamespace>
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
     <Description>Server-only thin C# bridge hooking KUO: Standalone, PZA's Supply Lines, The Wasteland Remembers, PZA's Service Record, and Open Arms.</Description>
   </PropertyGroup>
 

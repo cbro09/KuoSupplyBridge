@@ -19,7 +19,8 @@ Thin, zero-compile-dependency **server-only** (`"serverOnly": true`, `"apiVersio
 - **KUO Diplomacy & Leader News + Peace cleanup *(v0.3.0)*** — war declarations raise border road risk & broadcast headlines; truces/peace treaties lower road risk and **auto-close stale war contracts** between those two nations; leader deaths/captures forward straight to TWR as `warlord-fell`.
 - **PZA Service Record battles *(v0.3.0)*** — major battle victories (`EnemyDown ≥ 8`) push TWR `Moment` entries, calm local Supply Lines road risk, and inflict light KUO war exhaustion on warring enemies (`BridgeServiceRecord`).
 - **Open Arms labour & rebellions *(v0.3.0)*** — converts Open Arms slave work hours (every 8 hours → 1 `"labour"` unit, capped 4/hr) into Supply Lines stock at your Fiefdom/base and logs slave rebellions (≥2 rebels rising) to TWR Squad History (`BridgeOpenArms`).
-- **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid/ambush counters, town pressure baseline, last attrition day, active contracts, diplomacy/war baseline, chronicle cursor, daily merit tally, outlaw NPC check day, last battle number, and Open Arms work cursor through `IModSaveData` (format v5, backward-compatible with v1–v4).
+- **Clans (multi-faction) mode *(v0.3.1)*** — tracks which player clan(s) participate near each contract town/camp (or own the supplying Fiefdom), splits Cats evenly by default (`SplitMultiClanRewards = true`; turn off to pay each participating clan in full), enforces per-clan daily KUO Career Merit caps (calling `PoliticsSystem.AwardCareerMeritForFaction` on the multi-clan `KuoLivingWorld.dll` fork, falling back cleanly on stock KUO), applies enemy retaliation **only** to participating clans, and routes Open Arms labour per outpost/base.
+- **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid/ambush counters, town pressure baseline, last attrition day, active contracts + participating clan lists, diplomacy/war baseline, chronicle cursor, per-clan daily merit tallies, outlaw NPC check day, last battle number, and Open Arms work cursor through `IModSaveData` (format v6, backward-compatible with v1–v5).
 
 ## How It Plays (Example Scenario)
 
@@ -57,7 +58,7 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 
 ### Dedicated Server (Pelican / Linux)
 
-Extract `KuoSupplyBridge-v0.3.0-pelican.zip` into your server's plugins directory:
+Extract `KuoSupplyBridge-v0.3.1-pelican.zip` into your server's plugins directory:
 
 ```text
 <MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/
@@ -67,15 +68,15 @@ On Pelican containers this is `/home/container/data/plugins/KuoSupplyBridge/`. N
 
 ### Solo / Listen Host / Steam Workshop
 
-Extract `KuoSupplyBridge-v0.3.0-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms"]` in `meitou.json`) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
+Extract `KuoSupplyBridge-v0.3.1-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms"]` in `meitou.json`) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
 
 ### Verify on First Boot
 
 On **dedicated servers**, check `<MEITOU_DATA_DIR>/logs/log.txt` (e.g. `data/logs/log.txt`) after the world ticks for the startup and one-time link summary lines:
 
 ```text
-[cb.kuosupplybridge] initialized (serverOnly=true, apiVersion=11, version=0.3.0)
-[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks (active=True, deep=True) | TWR: linked to WastelandApi v11 (news, notes, forgive, heat, moments, jobs, outlaws) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions) (active=True) | armyPatch=True
+[cb.kuosupplybridge] initialized (serverOnly=true, apiVersion=11, version=0.3.1)
+[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, multi-clan-career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks (active=True, deep=True) | TWR: linked to WastelandApi v11 (news, notes, forgive, heat, moments, jobs, outlaws) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions) (active=True) | armyPatch=True
 ```
 
 > **Note on RCON / Admin Web UI:** MeitouClient's RCON and Admin Web UI do **not** dispatch mod console commands (`AddConsoleCommand`). On dedicated servers, use `data/logs/log.txt` (or the headless `--control-port` console). In **solo / listen-host** games, you can also run these commands in the in-game tilde (`~`) dev console:
@@ -87,7 +88,7 @@ kuobridge status
 
 ### Dedicated Server Settings (`meitou.user.json`)
 
-All 46 `KuoSupplyBridge` settings are marked `Server = true` (live-editable via **Settings → Mods** on listen hosts). To pre-seed mod settings on a dedicated server, place them inside `<MEITOU_DATA_DIR>/meitou.user.json` (e.g. `data/meitou.user.json`) under the top-level `"modSettings"` object (not `server-mod-settings.json` / `"serverModSettings"`):
+All 47 `KuoSupplyBridge` settings are marked `Server = true` (live-editable via **Settings → Mods** on listen hosts). To pre-seed mod settings on a dedicated server, place them inside `<MEITOU_DATA_DIR>/meitou.user.json` (e.g. `data/meitou.user.json`) under the top-level `"modSettings"` object (not `server-mod-settings.json` / `"serverModSettings"`):
 
 ```json
 {

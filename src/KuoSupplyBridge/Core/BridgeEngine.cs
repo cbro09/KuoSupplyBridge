@@ -8,7 +8,7 @@ namespace KuoSupplyBridge.Core;
 /// </summary>
 public sealed class BridgeEngine
 {
-    public const int SaveFormatVersion = 5;
+    public const int SaveFormatVersion = 6;
     public const string WastelandSource = "KuoSupplyBridge";
 
     readonly IKuoSource _kuo;
@@ -33,15 +33,18 @@ public sealed class BridgeEngine
     int _lastAmbushes;
     long _lastSupplyGen = -1;
 
-    // v0.3.0 state
+    // v0.3.0 / v0.3.1 state
     int _chronicleCursor;
     int _meritDay = -1;
     int _meritAwardedToday;
+    readonly Dictionary<int, int> _meritAwardedTodayByFaction = [];
     int _lastOutlawNpcCheckDay = -1;
     int _lastBattleNumber;
     long _openArmsDay = -1;
     double _lastOpenArmsWorkHours;
     double _openArmsPendingHours;
+    readonly Dictionary<string, double> _lastOpenArmsWorkHoursByTown = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, double> _openArmsPendingHoursByTown = new(StringComparer.OrdinalIgnoreCase);
     int _lastOpenArmsRebels;
 
     public BridgeStats Stats { get; } = new();
@@ -55,6 +58,7 @@ public sealed class BridgeEngine
     public int LastAmbushes => _lastAmbushes;
     public int ChronicleCursor => _chronicleCursor;
     public int MeritAwardedToday => _meritAwardedToday;
+    public IReadOnlyDictionary<int, int> MeritAwardedTodayByFaction => _meritAwardedTodayByFaction;
     public int LastBattleNumber => _lastBattleNumber;
 
     public BridgeEngine(
@@ -185,6 +189,55 @@ public sealed class BridgeEngine
         if (_player == null || string.IsNullOrWhiteSpace(factionIdOrName) || delta == 0f) return false;
         try { return _player.AdjustFactionRelation(factionIdOrName, delta); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { Stats.Errors++; return false; }
+    }
+
+    IReadOnlyList<int> SafeGetNearbyPlayerFactions(float x, float z, double radius)
+    {
+        if (_player == null) return [];
+        try { return _player.GetNearbyPlayerFactions(x, z, radius); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Stats.Errors++; return []; }
+    }
+
+    bool SafePayCatsToFaction(int factionIndex, long cats)
+    {
+        if (_player == null || cats <= 0) return false;
+        try { return _player.PayCatsToFaction(factionIndex, cats); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Stats.Errors++; return false; }
+    }
+
+    bool SafeAdjustRelationForFaction(int factionIndex, string factionIdOrName, float delta)
+    {
+        if (_player == null || string.IsNullOrWhiteSpace(factionIdOrName) || delta == 0f) return false;
+        try { return _player.AdjustFactionRelationForFaction(factionIndex, factionIdOrName, delta); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Stats.Errors++; return false; }
+    }
+
+    int SafeResolveFactionIndex(string factionIdOrName)
+    {
+        if (_player == null || string.IsNullOrWhiteSpace(factionIdOrName)) return -1;
+        try { return _player.ResolveFactionIndex(factionIdOrName); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Stats.Errors++; return -1; }
+    }
+
+    static IReadOnlyList<int>? MergeFactions(IReadOnlyList<int>? existing, params IEnumerable<int>[] additions)
+    {
+        SortedSet<int>? set = null;
+        if (existing is { Count: > 0 })
+        {
+            set = new SortedSet<int>(existing);
+        }
+        foreach (var src in additions)
+        {
+            foreach (int id in src)
+            {
+                if (set is null) set = [];
+                set.Add(id);
+            }
+        }
+        if (set is null || set.Count == 0) return existing;
+        if (existing is not null && existing.Count == set.Count && existing.SequenceEqual(set))
+            return existing;
+        return [.. set];
     }
 
     static string WarPairKey(string a, string b) =>
@@ -1004,28 +1057,66 @@ public sealed class BridgeEngine
         {
             _openArmsDay = snap.Day;
             _lastOpenArmsWorkHours = 0;
+            _lastOpenArmsWorkHoursByTown.Clear();
         }
 
-        double delta = snap.TotalWorkHoursToday - _lastOpenArmsWorkHours;
-        if (delta > 0 && double.IsFinite(delta))
+        if (snap.WorkHoursByTown is { Count: > 0 } byTown)
         {
-            _openArmsPendingHours += delta;
-            if (_openArmsPendingHours >= 8.0)
+            foreach (var (townKey, totalHours) in byTown.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
             {
-                double units = Math.Min(4.0, Math.Floor(_openArmsPendingHours / 8.0));
-                _openArmsPendingHours -= units * 8.0;
+                if (!double.IsFinite(totalHours) || totalHours < 0) continue;
+                double prev = _lastOpenArmsWorkHoursByTown.GetValueOrDefault(townKey);
+                double delta = totalHours - prev;
+                _lastOpenArmsWorkHoursByTown[townKey] = totalHours;
+                if (delta <= 0 || !double.IsFinite(delta)) continue;
 
-                var targetNode = nodes.FirstOrDefault(n =>
-                                     n.Active && (n.IsPlayerBase || string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase)))
-                                 ?? nodes.FirstOrDefault(n => n.Active);
-                if (targetNode != null)
+                double pending = _openArmsPendingHoursByTown.GetValueOrDefault(townKey) + delta;
+                if (pending >= 8.0)
                 {
-                    double added = _supply.AddStock(targetNode.NodeId, "labour", units);
-                    if (added > 0) Stats.OpenArmsLabourUnits += added;
+                    double units = Math.Min(4.0, Math.Floor(pending / 8.0));
+                    pending -= units * 8.0;
+
+                    var targetNode = nodes.FirstOrDefault(n =>
+                                         n.Active &&
+                                         (string.Equals(n.NodeId, townKey, StringComparison.OrdinalIgnoreCase) ||
+                                          string.Equals(n.NodeId, $"town:{townKey}", StringComparison.OrdinalIgnoreCase) ||
+                                          string.Equals(n.Name, townKey, StringComparison.OrdinalIgnoreCase)))
+                                     ?? nodes.FirstOrDefault(n =>
+                                         n.Active && (n.IsPlayerBase || string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase)))
+                                     ?? nodes.FirstOrDefault(n => n.Active);
+                    if (targetNode != null)
+                    {
+                        double added = _supply.AddStock(targetNode.NodeId, "labour", units);
+                        if (added > 0) Stats.OpenArmsLabourUnits += added;
+                    }
+                }
+                _openArmsPendingHoursByTown[townKey] = pending;
+            }
+            _lastOpenArmsWorkHours = snap.TotalWorkHoursToday;
+        }
+        else
+        {
+            double delta = snap.TotalWorkHoursToday - _lastOpenArmsWorkHours;
+            if (delta > 0 && double.IsFinite(delta))
+            {
+                _openArmsPendingHours += delta;
+                if (_openArmsPendingHours >= 8.0)
+                {
+                    double units = Math.Min(4.0, Math.Floor(_openArmsPendingHours / 8.0));
+                    _openArmsPendingHours -= units * 8.0;
+
+                    var targetNode = nodes.FirstOrDefault(n =>
+                                         n.Active && (n.IsPlayerBase || string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase)))
+                                     ?? nodes.FirstOrDefault(n => n.Active);
+                    if (targetNode != null)
+                    {
+                        double added = _supply.AddStock(targetNode.NodeId, "labour", units);
+                        if (added > 0) Stats.OpenArmsLabourUnits += added;
+                    }
                 }
             }
+            _lastOpenArmsWorkHours = snap.TotalWorkHoursToday;
         }
-        _lastOpenArmsWorkHours = snap.TotalWorkHoursToday;
 
         if (snap.ActiveRebels > _lastOpenArmsRebels && snap.ActiveRebels >= 2)
         {
@@ -1035,46 +1126,55 @@ public sealed class BridgeEngine
         _lastOpenArmsRebels = snap.ActiveRebels;
     }
 
-    void AwardCappedCareerMerit(BridgeConfigSnapshot cfg, int currentDay, WarContract c)
+    void AwardCappedCareerMerit(BridgeConfigSnapshot cfg, int currentDay, WarContract c, IReadOnlyList<int> recipients)
     {
-        if (!cfg.AwardCareerMerit || cfg.CareerMeritDailyCap <= 0) return;
+        if (!cfg.AwardCareerMerit || cfg.CareerMeritDailyCap <= 0 || recipients.Count == 0) return;
 
         if (currentDay > 0 && currentDay != _meritDay)
         {
             _meritDay = currentDay;
             _meritAwardedToday = 0;
+            _meritAwardedTodayByFaction.Clear();
         }
-
-        int remaining = Math.Max(0, cfg.CareerMeritDailyCap - _meritAwardedToday);
-        if (remaining <= 0) return;
-
-        int want = c.Kind == WarContractKind.BreakAssault ? cfg.CareerMeritBreakAssault : cfg.CareerMeritSupply;
-        int grant = Math.Min(want, remaining);
-        if (grant <= 0) return;
 
         string? nation = null;
         try { nation = _kuo.FindNationForFaction(c.DefenderFaction); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { Stats.Errors++; return; }
         if (string.IsNullOrEmpty(nation)) return;
 
-        try
+        int want = c.Kind == WarContractKind.BreakAssault ? cfg.CareerMeritBreakAssault : cfg.CareerMeritSupply;
+        if (want <= 0) return;
+
+        string reason = $"for {FormatContractTitle(c)}";
+        foreach (int fIdx in recipients)
         {
-            int applied = _kuo.AwardCareerMerit(nation, grant, $"for {FormatContractTitle(c)}");
-            if (applied > 0)
+            int used = _meritAwardedTodayByFaction.GetValueOrDefault(fIdx);
+            int remaining = Math.Max(0, cfg.CareerMeritDailyCap - used);
+            int grant = Math.Min(want, remaining);
+            if (grant <= 0) continue;
+
+            try
             {
-                _meritAwardedToday += applied;
-                Stats.CareerMeritAwarded += applied;
+                int applied = fIdx >= 0
+                    ? _kuo.AwardCareerMeritForFaction(fIdx, nation, grant, reason)
+                    : _kuo.AwardCareerMerit(nation, grant, reason);
+                if (applied > 0)
+                {
+                    _meritAwardedTodayByFaction[fIdx] = used + applied;
+                    _meritAwardedToday = Math.Max(_meritAwardedToday, used + applied);
+                    Stats.CareerMeritAwarded += applied;
+                }
             }
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            Stats.Errors++;
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Stats.Errors++;
+            }
         }
     }
 
-    void ApplyAttackerRetaliation(BridgeConfigSnapshot cfg, WarContract c, IReadOnlyList<SupplyNodeSnapshot> nodes)
+    void ApplyAttackerRetaliation(BridgeConfigSnapshot cfg, WarContract c, IReadOnlyList<SupplyNodeSnapshot> nodes, IReadOnlyList<int> recipients)
     {
-        if (!cfg.ContractAttackerRetaliation || c.Kind == WarContractKind.ClearOutlawCamp) return;
+        if (!cfg.ContractAttackerRetaliation || c.Kind == WarContractKind.ClearOutlawCamp || recipients.Count == 0) return;
         if (string.IsNullOrWhiteSpace(c.AttackerFaction)) return;
 
         double heat = c.Kind == WarContractKind.BreakAssault ? cfg.BreakAssaultEnemyHeat : cfg.SupplyEnemyHeat;
@@ -1091,7 +1191,13 @@ public sealed class BridgeEngine
         }
 
         if (rel < 0)
-            SafeAdjustRelation(c.AttackerFaction, (float)rel);
+        {
+            foreach (int fIdx in recipients)
+            {
+                if (fIdx >= 0) SafeAdjustRelationForFaction(fIdx, c.AttackerFaction, (float)rel);
+                else SafeAdjustRelation(c.AttackerFaction, (float)rel);
+            }
+        }
 
         if (heat > 0 || rel < 0)
             Stats.RetaliationsApplied++;
@@ -1122,6 +1228,7 @@ public sealed class BridgeEngine
 
         var nodeById = new Dictionary<string, SupplyNodeSnapshot>(nodes.Count, StringComparer.Ordinal);
         bool hasPlayerFiefdom = false;
+        var fiefdomOwnerFactions = new SortedSet<int>();
 
         for (int i = 0; i < nodes.Count; i++)
         {
@@ -1129,7 +1236,11 @@ public sealed class BridgeEngine
             if (string.IsNullOrEmpty(n.NodeId)) continue;
             nodeById[n.NodeId] = n;
             if (n.Active && (n.IsPlayerBase || string.Equals(n.CountedFrom, "fiefdom", StringComparison.OrdinalIgnoreCase)))
+            {
                 hasPlayerFiefdom = true;
+                int ownerIdx = SafeResolveFactionIndex(n.HolderFaction);
+                fiefdomOwnerFactions.Add(ownerIdx >= 0 ? ownerIdx : -1);
+            }
         }
 
         var assaultByKey = new Dictionary<string, AssaultSnapshot>(assaults.Count, StringComparer.Ordinal);
@@ -1140,7 +1251,7 @@ public sealed class BridgeEngine
         for (int i = 0; i < outlaws.Count; i++)
             outlawByName[outlaws[i].Name] = outlaws[i];
 
-        // Evaluate active contracts (involvement tracking, completion, expiry/cancellation).
+        // Evaluate active contracts (per-clan involvement tracking, completion, expiry/cancellation).
         if (_contracts.Count > 0)
         {
             var existing = _contracts.Values.OrderBy(c => c.Id, StringComparer.Ordinal).ToList();
@@ -1149,19 +1260,26 @@ public sealed class BridgeEngine
                 var c = existing[i];
                 nodeById.TryGetValue(c.TownNodeId, out var node);
 
-                bool nearTown = node != null && SafeIsPlayerNear(node.X, node.Z, cfg.ContractProximityRadius);
-                bool nearCamp = c.Kind == WarContractKind.ClearOutlawCamp &&
-                                outlawByName.TryGetValue(c.AssaultKey, out var oc) &&
-                                SafeIsPlayerNear(oc.CampX, oc.CampZ, cfg.ContractProximityRadius);
-                bool involved = c.PlayerInvolved || c.Kind switch
+                var nearTownFactions = node != null
+                    ? SafeGetNearbyPlayerFactions(node.X, node.Z, cfg.ContractProximityRadius)
+                    : [];
+                var nearCampFactions = c.Kind == WarContractKind.ClearOutlawCamp &&
+                                       outlawByName.TryGetValue(c.AssaultKey, out var oc)
+                    ? SafeGetNearbyPlayerFactions(oc.CampX, oc.CampZ, cfg.ContractProximityRadius)
+                    : [];
+
+                IReadOnlyList<int>? participants = c.Kind switch
                 {
-                    WarContractKind.BreakAssault => nearTown,
-                    WarContractKind.ClearOutlawCamp => nearTown || nearCamp,
-                    _ => nearTown || hasPlayerFiefdom,
+                    WarContractKind.BreakAssault => MergeFactions(c.ParticipatingFactions, nearTownFactions),
+                    WarContractKind.ClearOutlawCamp => MergeFactions(c.ParticipatingFactions, nearTownFactions, nearCampFactions),
+                    _ => hasPlayerFiefdom
+                        ? MergeFactions(c.ParticipatingFactions, nearTownFactions, fiefdomOwnerFactions)
+                        : MergeFactions(c.ParticipatingFactions, nearTownFactions),
                 };
-                if (involved != c.PlayerInvolved)
+                bool involved = c.PlayerInvolved || (participants is { Count: > 0 });
+                if (involved != c.PlayerInvolved || !ReferenceEquals(participants, c.ParticipatingFactions))
                 {
-                    c = c with { PlayerInvolved = involved };
+                    c = c with { PlayerInvolved = involved, ParticipatingFactions = participants };
                     _contracts[c.Id] = c;
                 }
 
@@ -1225,17 +1343,29 @@ public sealed class BridgeEngine
                     Stats.OutlawCampsCleared++;
                 }
 
-                if (!c.PlayerInvolved)
+                IReadOnlyList<int> recipients = c.ParticipatingFactions is { Count: > 0 } pf
+                    ? pf
+                    : (c.PlayerInvolved ? [-1] : []);
+                if (recipients.Count == 0)
                     continue; // Anti-AFK guard: resolve silently with no payout if no player/Fiefdom participated.
 
-                if (c.RewardCats > 0 && SafePayCats(c.RewardCats))
-                    Stats.ContractCatsPaid += c.RewardCats;
+                if (c.RewardCats > 0)
+                {
+                    int perClanCats = cfg.SplitMultiClanRewards && recipients.Count > 1
+                        ? Math.Max(1, c.RewardCats / recipients.Count)
+                        : c.RewardCats;
+                    foreach (int fIdx in recipients)
+                    {
+                        bool paid = fIdx >= 0 ? SafePayCatsToFaction(fIdx, perClanCats) : SafePayCats(perClanCats);
+                        if (paid) Stats.ContractCatsPaid += perClanCats;
+                    }
+                }
 
                 if (cfg.ContractHeatPardon > 0)
                     SafeForgive(c.DefenderFaction, cfg.ContractHeatPardon, "war contract");
 
-                AwardCappedCareerMerit(cfg, currentDay, c);
-                ApplyAttackerRetaliation(cfg, c, nodes);
+                AwardCappedCareerMerit(cfg, currentDay, c, recipients);
+                ApplyAttackerRetaliation(cfg, c, nodes, recipients);
 
                 SafeNote($"{FormatContractTitle(c)} completed at {c.TownName} ({c.RewardCats:N0}c).");
                 ReportWasteland(cfg, c.TownNodeId, "war-contract", c.DefenderFaction, $"{c.TownName} fulfilled a wartime contract.", 50);
@@ -1270,7 +1400,11 @@ public sealed class BridgeEngine
                 var attacker = assaults.FirstOrDefault(a =>
                     a.Kind == BridgeOpKind.Siege &&
                     string.Equals(a.TownNodeId, node.NodeId, StringComparison.Ordinal));
-                bool involved = hasPlayerFiefdom || SafeIsPlayerNear(node.X, node.Z, cfg.ContractProximityRadius);
+                var near = SafeGetNearbyPlayerFactions(node.X, node.Z, cfg.ContractProximityRadius);
+                var participants = hasPlayerFiefdom
+                    ? MergeFactions(null, near, fiefdomOwnerFactions)
+                    : MergeFactions(null, near);
+                bool involved = participants is { Count: > 0 };
                 string townName = string.IsNullOrWhiteSpace(node.Name) ? node.NodeId : node.Name;
 
                 _contracts[id] = new WarContract(
@@ -1285,7 +1419,8 @@ public sealed class BridgeEngine
                     ExpiryDay: expiryDay,
                     TargetFed: 0.75,
                     RewardCats: cfg.ContractReliefRewardCats,
-                    PlayerInvolved: involved);
+                    PlayerInvolved: involved,
+                    ParticipatingFactions: participants);
                 Stats.ContractsPosted++;
             }
         }
@@ -1304,7 +1439,8 @@ public sealed class BridgeEngine
                 string id = $"kuo.break.{node.NodeId}.{a.Id}";
                 if (_contracts.ContainsKey(id)) continue;
 
-                bool involved = SafeIsPlayerNear(node.X, node.Z, cfg.ContractProximityRadius);
+                var participants = MergeFactions(null, SafeGetNearbyPlayerFactions(node.X, node.Z, cfg.ContractProximityRadius));
+                bool involved = participants is { Count: > 0 };
                 string townName = string.IsNullOrWhiteSpace(node.Name) ? node.NodeId : node.Name;
 
                 _contracts[id] = new WarContract(
@@ -1319,7 +1455,8 @@ public sealed class BridgeEngine
                     ExpiryDay: expiryDay,
                     TargetFed: 0.0,
                     RewardCats: cfg.ContractAssaultRewardCats,
-                    PlayerInvolved: involved);
+                    PlayerInvolved: involved,
+                    ParticipatingFactions: participants);
                 Stats.ContractsPosted++;
             }
         }
@@ -1368,7 +1505,11 @@ public sealed class BridgeEngine
                     }
                 }
 
-                bool involved = hasPlayerFiefdom || SafeIsPlayerNear(node.X, node.Z, cfg.ContractProximityRadius);
+                var near = SafeGetNearbyPlayerFactions(node.X, node.Z, cfg.ContractProximityRadius);
+                var participants = hasPlayerFiefdom
+                    ? MergeFactions(null, near, fiefdomOwnerFactions)
+                    : MergeFactions(null, near);
+                bool involved = participants is { Count: > 0 };
                 string townName = string.IsNullOrWhiteSpace(node.Name) ? node.NodeId : node.Name;
 
                 _contracts[id] = new WarContract(
@@ -1383,7 +1524,8 @@ public sealed class BridgeEngine
                     ExpiryDay: expiryDay,
                     TargetFed: 0.65,
                     RewardCats: cfg.ContractCrisisRewardCats,
-                    PlayerInvolved: involved);
+                    PlayerInvolved: involved,
+                    ParticipatingFactions: participants);
                 Stats.ContractsPosted++;
             }
         }
@@ -1402,8 +1544,11 @@ public sealed class BridgeEngine
                 string id = $"kuo.outlaw.{o.Name}";
                 if (_contracts.ContainsKey(id)) continue;
 
-                bool involved = SafeIsPlayerNear(o.CampX, o.CampZ, cfg.ContractProximityRadius) ||
-                                SafeIsPlayerNear(nearTown.X, nearTown.Z, cfg.ContractProximityRadius);
+                var participants = MergeFactions(
+                    null,
+                    SafeGetNearbyPlayerFactions(o.CampX, o.CampZ, cfg.ContractProximityRadius),
+                    SafeGetNearbyPlayerFactions(nearTown.X, nearTown.Z, cfg.ContractProximityRadius));
+                bool involved = participants is { Count: > 0 };
                 string townName = string.IsNullOrWhiteSpace(nearTown.Name) ? nearTown.NodeId : nearTown.Name;
 
                 _contracts[id] = new WarContract(
@@ -1418,7 +1563,8 @@ public sealed class BridgeEngine
                     ExpiryDay: expiryDay,
                     TargetFed: 0.0,
                     RewardCats: cfg.ContractOutlawRewardCats,
-                    PlayerInvolved: involved);
+                    PlayerInvolved: involved,
+                    ParticipatingFactions: participants);
                 Stats.ContractsPosted++;
             }
         }
@@ -1535,6 +1681,21 @@ public sealed class BridgeEngine
         w.Write(_lastBattleNumber);
         w.Write(_openArmsDay);
         w.Write(_lastOpenArmsWorkHours);
+        // v6 fields (multi-clan Clans mode)
+        w.Write(_meritAwardedTodayByFaction.Count);
+        foreach (var kv in _meritAwardedTodayByFaction.OrderBy(x => x.Key))
+        {
+            w.Write(kv.Key);
+            w.Write(kv.Value);
+        }
+        w.Write(_contracts.Count);
+        foreach (var c in _contracts.Values.OrderBy(x => x.Id, StringComparer.Ordinal))
+        {
+            w.Write(c.Id);
+            var pf = c.ParticipatingFactions ?? [];
+            w.Write(pf.Count);
+            for (int i = 0; i < pf.Count; i++) w.Write(pf[i]);
+        }
     }
 
     public void Read(Stream stream)
@@ -1548,6 +1709,9 @@ public sealed class BridgeEngine
         _lastTownPressure.Clear();
         _contracts.Clear();
         _knownActiveWars.Clear();
+        _meritAwardedTodayByFaction.Clear();
+        _lastOpenArmsWorkHoursByTown.Clear();
+        _openArmsPendingHoursByTown.Clear();
         _ledgerCursor = Math.Max(0, r.ReadInt32());
         _lastRaidsWon = Math.Max(0, r.ReadInt32());
 
@@ -1634,6 +1798,31 @@ public sealed class BridgeEngine
             _lastBattleNumber = 0;
             _openArmsDay = -1;
             _lastOpenArmsWorkHours = 0;
+        }
+
+        if (ver >= 6)
+        {
+            int mCount = Math.Clamp(r.ReadInt32(), 0, 256);
+            for (int i = 0; i < mCount; i++)
+            {
+                int fIdx = r.ReadInt32();
+                int used = Math.Max(0, r.ReadInt32());
+                _meritAwardedTodayByFaction[fIdx] = used;
+            }
+            int pfCount = Math.Clamp(r.ReadInt32(), 0, 64);
+            for (int i = 0; i < pfCount; i++)
+            {
+                string id = r.ReadString();
+                int listLen = Math.Clamp(r.ReadInt32(), 0, 256);
+                var pf = new List<int>(listLen);
+                for (int j = 0; j < listLen; j++) pf.Add(r.ReadInt32());
+                if (_contracts.TryGetValue(id, out var existing))
+                    _contracts[id] = existing with { ParticipatingFactions = pf.Count > 0 ? pf : null };
+            }
+        }
+        else if (_meritAwardedToday > 0)
+        {
+            _meritAwardedTodayByFaction[-1] = _meritAwardedToday;
         }
 
         _loadedFromSave = true;

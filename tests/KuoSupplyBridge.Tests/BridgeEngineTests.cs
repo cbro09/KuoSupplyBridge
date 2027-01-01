@@ -1177,6 +1177,262 @@ public sealed class BridgeEngineTests
         Assert.True(resilient.Stats.Errors > 0);
     }
 
+    [Fact]
+    public void MultiClan_SingleParticipant_ExcludesNeutralClanFromCatsMeritAndRetaliation()
+    {
+        var kuo = new MultiClanKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new MultiClanPlayerContext { NearbyFactions = [2] }; // Only Clan 2 nearby; Clan 7 is neutral elsewhere
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Squin"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:stack", "holy_nation", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 81, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        // Assault breaks -> Clan 2 gets 4500c, +15 merit, -5 HN relation; Clan 7 untouched
+        kuo.Assaults.Clear();
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Equal(4500, player.CatsByFaction.GetValueOrDefault(2));
+        Assert.Equal(0, player.CatsByFaction.GetValueOrDefault(7));
+        Assert.Single(kuo.MeritByFaction, m => m.FactionIndex == 2 && m.Nation == "shek" && m.Delta == 15);
+        Assert.DoesNotContain(kuo.MeritByFaction, m => m.FactionIndex == 7);
+        Assert.Contains(player.RelByFaction, r => r.FactionIndex == 2 && r.Target == "holy_nation" && Math.Abs(r.Delta - (-5f)) < 0.001);
+        Assert.DoesNotContain(player.RelByFaction, r => r.FactionIndex == 7);
+    }
+
+    [Fact]
+    public void MultiClan_TwoParticipants_SplitVsFullPayouts_IndependentMeritCaps_BothRetaliated()
+    {
+        // SplitMultiClanRewards = true
+        var kuo = new MultiClanKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new MultiClanPlayerContext { NearbyFactions = [2, 7] };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Squin"));
+        engine.StepHour(DefaultCfg() with { SplitMultiClanRewards = true }, 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 82, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "", StagingNodeId: ""));
+        engine.StepHour(DefaultCfg() with { SplitMultiClanRewards = true }, 1, currentDay: 2);
+        kuo.Assaults.Clear();
+        engine.StepHour(DefaultCfg() with { SplitMultiClanRewards = true }, 1, currentDay: 2);
+
+        Assert.Equal(2250, player.CatsByFaction[2]);
+        Assert.Equal(2250, player.CatsByFaction[7]);
+        Assert.Equal(15, engine.MeritAwardedTodayByFaction[2]);
+        Assert.Equal(15, engine.MeritAwardedTodayByFaction[7]);
+        Assert.Contains(player.RelByFaction, r => r.FactionIndex == 2 && r.Target == "holy_nation");
+        Assert.Contains(player.RelByFaction, r => r.FactionIndex == 7 && r.Target == "holy_nation");
+
+        // SplitMultiClanRewards = false -> full payout to each clan
+        var kuo2 = new MultiClanKuoSource();
+        var supply2 = new FakeSupplySink();
+        var player2 = new MultiClanPlayerContext { NearbyFactions = [2, 7] };
+        var engine2 = new BridgeEngine(kuo2, supply2, wasteland: new FakeWastelandSink(), player: player2);
+        kuo2.NationFactions["shek"] = ["shek_kingdom"];
+        supply2.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Squin"));
+        var fullCfg = DefaultCfg() with { SplitMultiClanRewards = false };
+        engine2.StepHour(fullCfg, 1, currentDay: 1);
+        kuo2.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 83, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "", StagingNodeId: ""));
+        engine2.StepHour(fullCfg, 1, currentDay: 2);
+        kuo2.Assaults.Clear();
+        engine2.StepHour(fullCfg, 1, currentDay: 2);
+
+        Assert.Equal(4500, player2.CatsByFaction[2]);
+        Assert.Equal(4500, player2.CatsByFaction[7]);
+    }
+
+    [Fact]
+    public void MultiClan_FiefdomOwnerCredit_RoutesSiegeReliefToOwningClan()
+    {
+        var kuo = new MultiClanKuoSource();
+        var supply = new FakeSupplySink();
+        var player = new MultiClanPlayerContext { NearbyFactions = [] }; // Nobody standing at Squin
+        player.FactionIds["clan_beta"] = 7;
+        var engine = new BridgeEngine(kuo, supply, wasteland: new FakeWastelandSink(), player: player);
+
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:beta_base", "clan_beta", true, true, Fed: 0.90, 0.8, 10, 5, Name: "Beta Keep", CountedFrom: "fiefdom"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 84, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "", StagingNodeId: ""));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        // Squin relieved by Beta Keep's Fiefdom -> only Clan 7 gets SiegeRelief payout + merit
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.80 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Equal(3000, player.CatsByFaction.GetValueOrDefault(7));
+        Assert.Equal(0, player.CatsByFaction.GetValueOrDefault(2));
+        Assert.Single(kuo.MeritByFaction, m => m.FactionIndex == 7 && m.Delta == 8);
+    }
+
+    [Fact]
+    public void MultiClan_OpenArms_RoutesLabourPerClanBase()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var oa = new FakeOpenArmsSource();
+        var engine = new BridgeEngine(kuo, supply, openArms: oa);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:alpha_base", "clan_alpha", true, true, Fed: 0.90, 0.8, 10, 5, Name: "Alpha Hold", CountedFrom: "fiefdom"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:beta_base", "clan_beta", true, true, Fed: 0.90, 0.8, 10, 5, Name: "Beta Keep", CountedFrom: "fiefdom"));
+        oa.Snapshot = new OpenArmsSnapshot(0, 2, 4, 0, 0, 1, new Dictionary<string, double> { ["alpha_base"] = 0, ["beta_base"] = 0 });
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // Alpha works 16h (+2 labour), Beta works 8h (+1 labour)
+        oa.Snapshot = new OpenArmsSnapshot(24, 2, 4, 0, 0, 1, new Dictionary<string, double> { ["alpha_base"] = 16, ["beta_base"] = 8 });
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        Assert.Contains(supply.StockAdded, s => s.Node == "town:alpha_base" && s.Good == "labour" && Math.Abs(s.Amount - 2.0) < 0.001);
+        Assert.Contains(supply.StockAdded, s => s.Node == "town:beta_base" && s.Good == "labour" && Math.Abs(s.Amount - 1.0) < 0.001);
+        Assert.Equal(3.0, engine.Stats.OpenArmsLabourUnits, 2);
+    }
+
+    [Fact]
+    public void SaveLoadV6_RoundTripsMultiClanParticipantsAndMeritCaps_AndReadsV5()
+    {
+        var kuo = new MultiClanKuoSource();
+        var supply = new FakeSupplySink();
+        var player = new MultiClanPlayerContext { NearbyFactions = [2, 7] };
+        var engine = new BridgeEngine(kuo, supply, wasteland: new FakeWastelandSink(), player: player);
+
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Squin"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 85, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "", StagingNodeId: ""));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        using var msV6 = new MemoryStream();
+        engine.Write(msV6);
+        msV6.Position = 0;
+
+        var reloaded = new BridgeEngine(kuo, supply, wasteland: new FakeWastelandSink(), player: player);
+        reloaded.Read(msV6);
+        var loaded = reloaded.ActiveContracts["kuo.break.town:squin.85"];
+        Assert.NotNull(loaded.ParticipatingFactions);
+        Assert.Equal([2, 7], loaded.ParticipatingFactions!);
+
+        // Backward-compatible v5 payload loads cleanly
+        using var msV5 = new MemoryStream();
+        using (var w = new BinaryWriter(msV5, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(5); // v5
+            w.Write(0); // ledgerCursor
+            w.Write(0); // lastRaidsWon
+            w.Write(0); // trackedCount
+            w.Write(0); // siegeCount
+            w.Write(1); // lastAttritionDay
+            w.Write(0); // lastAmbushes
+            w.Write(0); // pressureCount
+            w.Write(0); // contractCount
+            w.Write(3); // chronicleCursor
+            w.Write(0); // activeWarsCount
+            w.Write(2); // meritDay
+            w.Write(12); // meritAwardedToday
+            w.Write(2); // lastOutlawNpcCheckDay
+            w.Write(5); // lastBattleNumber
+            w.Write(1L); // openArmsDay
+            w.Write(4.0); // lastOpenArmsWorkHours
+        }
+        msV5.Position = 0;
+
+        var fromV5 = new BridgeEngine(kuo, supply);
+        fromV5.Read(msV5);
+        Assert.Equal(3, fromV5.ChronicleCursor);
+        Assert.Equal(12, fromV5.MeritAwardedToday);
+        Assert.Equal(12, fromV5.MeritAwardedTodayByFaction[-1]);
+    }
+
+    sealed class MultiClanKuoSource : IKuoSource
+    {
+        public bool IsBound => true;
+        public bool IsActive => true;
+        public string StatusText => "linked (multi-clan-career)";
+        public List<AssaultSnapshot> Assaults { get; } = [];
+        public Dictionary<string, HashSet<string>> NationFactions { get; } = new(StringComparer.Ordinal);
+        public List<(int FactionIndex, string Nation, int Delta, string Reason)> MeritByFaction { get; } = [];
+
+        public bool TryBind() => true;
+        public IReadOnlyList<AssaultSnapshot> GetAssaults() => Assaults.ToList();
+        public IReadOnlyList<LedgerEntry> GetLedger() => [];
+        public int GetRaidsWon() => 0;
+        public bool IsTownPlundered(string townRecordId) => false;
+        public IReadOnlySet<string> GetFactionsForNation(string nationKey) =>
+            NationFactions.TryGetValue(nationKey, out var s) ? s : new HashSet<string>();
+        public IReadOnlyList<string> GetWarringNations() => [];
+        public double ApplyNationAttrition(string nationKey, double men) => 0;
+        public int GetAmbushes() => 0;
+        public IReadOnlyList<TownPressureSnapshot> GetTownPressures() => [];
+        public string? FindNationForFaction(string factionId) =>
+            NationFactions.FirstOrDefault(kv => kv.Value.Contains(factionId)).Key;
+        public int AwardCareerMerit(string nationKey, int delta, string reason) =>
+            AwardCareerMeritForFaction(-1, nationKey, delta, reason);
+        public int AwardCareerMeritForFaction(int factionIndex, string nationKey, int delta, string reason)
+        {
+            MeritByFaction.Add((factionIndex, nationKey, delta, reason));
+            return delta;
+        }
+    }
+
+    sealed class MultiClanPlayerContext : IPlayerContext
+    {
+        public List<int> NearbyFactions { get; set; } = [];
+        public Dictionary<string, int> FactionIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<int, long> CatsByFaction { get; } = [];
+        public List<(int FactionIndex, string Target, float Delta)> RelByFaction { get; } = [];
+
+        public bool IsAnyPlayerNear(float x, float z, double radius) => NearbyFactions.Count > 0;
+        public IReadOnlyList<int> GetNearbyPlayerFactions(float x, float z, double radius) => NearbyFactions.ToList();
+        public IReadOnlyList<int> GetActivePlayerFactions() => [2, 7];
+        public bool PayCats(long cats) => PayCatsToFaction(-1, cats);
+        public bool PayCatsToFaction(int factionIndex, long cats)
+        {
+            CatsByFaction[factionIndex] = CatsByFaction.GetValueOrDefault(factionIndex) + cats;
+            return true;
+        }
+        public bool AdjustFactionRelation(string factionIdOrName, float delta) => AdjustFactionRelationForFaction(-1, factionIdOrName, delta);
+        public bool AdjustFactionRelationForFaction(int factionIndex, string factionIdOrName, float delta)
+        {
+            RelByFaction.Add((factionIndex, factionIdOrName, delta));
+            return true;
+        }
+        public int ResolveFactionIndex(string factionIdOrName) =>
+            FactionIds.TryGetValue(factionIdOrName, out int id) ? id : -1;
+    }
+
     sealed class FakeServiceRecordSource : IServiceRecordSource
     {
         public bool IsBound => true;

@@ -6,7 +6,7 @@ from pathlib import Path
 
 AUTHOR = "CB"
 DESCRIPTION = (
-    "KuoSupplyBridge v0.3.0: Server-only bridge connecting KUO: Standalone, PZA's Supply Lines, "
+    "KuoSupplyBridge v0.3.1: Server-only bridge connecting KUO: Standalone, PZA's Supply Lines, "
     "The Wasteland Remembers, PZA's Service Record & Open Arms. Zero client parity impact. GPL-3.0-or-later."
 )
 

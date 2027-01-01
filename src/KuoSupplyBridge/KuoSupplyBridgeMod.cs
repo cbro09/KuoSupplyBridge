@@ -1,19 +1,21 @@
 using KuoSupplyBridge.Adapters;
 using KuoSupplyBridge.Core;
+using KuoSupplyBridge.Ui;
 using Meitou.Modding;
 using Meitou.Simulation;
 
 namespace KuoSupplyBridge;
 
 /// <summary>
-/// Server-only MeitouClient mod entry point hooking KUO: Standalone wars and sieges into PZA's Supply Lines economy
-/// and The Wasteland Remembers (live war news + Jobs-tab wartime contracts).
-/// Strictly avoids client-only APIs so it can live in <c>data/plugins/KuoSupplyBridge/</c> with zero client parity impact.
+/// Client + server MeitouClient mod entry point hooking KUO: Standalone, PZA's Supply Lines,
+/// The Wasteland Remembers, PZA's Service Record, Open Arms, and Fiefdom.
+/// Features active-participation (zero free money) war contracts, dynamic Supply Lines labour
+/// slave pricing, MP-synced Mark-for-Sale cage button, and Fiefdom caravan marked-slave export.
 /// </summary>
 public sealed class KuoSupplyBridgeMod : IMod
 {
     public const string Id = "cb.kuosupplybridge";
-    public const string VersionString = "0.3.1";
+    public const string VersionString = "0.4.0";
     static volatile KuoSupplyBridgeSystem? s_current;
 
     public void Initialize(ModContext context)
@@ -21,36 +23,45 @@ public sealed class KuoSupplyBridgeMod : IMod
         var settings = new BridgeSettings();
         context.AddSettings(settings);
 
+        BridgeNetSync.Register(context);
+        context.AddUi(new KuoSupplyBridgeUi());
+
         bool EnsureArmyPatch() => KuoReflectionSource.TryInstallArmyPatch(
             context.Harmony,
             nation => s_current?.ArmyMultiplier(nation) ?? 1.0,
+            context.Log);
+
+        bool EnsureSlavePatches() => SlaveTradePatches.TryInstall(
+            context.Harmony,
+            (world, captive, slaver, customer) => s_current?.OnNpcSlaveSold(world, captive, slaver, customer),
+            (world, slaver) => s_current?.OnNpcSlaveBought(world, slaver),
             context.Log);
 
         context.AddSystem(
             KuoSupplyBridgeSystem.SystemName,
             b =>
             {
-                var sys = new KuoSupplyBridgeSystem(b.Data, settings, context.Log, EnsureArmyPatch);
+                var sys = new KuoSupplyBridgeSystem(b.Data, settings, context.Log, EnsureArmyPatch, EnsureSlavePatches);
                 s_current = sys;
                 return sys;
             },
             SystemAnchor.End);
 
-        // Optional Harmony postfix on KUO Warfare.Army (fails closed if KUO is missing or changes signature;
-        // retried cleanly on first world tick if KUO loaded later in Workshop/solo load order).
+        // Optional Harmony patches (fail closed if KUO is missing or Meitou changes signatures).
         EnsureArmyPatch();
+        EnsureSlavePatches();
 
         context.AddConsoleCommand(
             "kuobridge",
             "kuobridge [status|test-link]",
-            "KuoSupplyBridge: inspect link status and counters between KUO: Standalone, PZA's Supply Lines, and The Wasteland Remembers.",
+            "KuoSupplyBridge: inspect link status and counters across KUO, Supply Lines, TWR, Service Record, Open Arms, and Fiefdom.",
             ctx => ExecuteConsoleCommand(s_current, ctx.Arguments.Count > 0 ? ctx.Arguments[0] : null));
 
         context.AddDebugCommand(
             "KuoSupplyBridge: status",
             _ => s_current?.StatusReport() ?? "KuoSupplyBridge: no world loaded yet.");
 
-        context.Log($"initialized (serverOnly=true, apiVersion=11, version={VersionString})");
+        context.Log($"initialized (serverOnly=false, apiVersion=11, version={VersionString})");
     }
 
     internal static string ExecuteConsoleCommand(KuoSupplyBridgeSystem? cur, string? subcommand)

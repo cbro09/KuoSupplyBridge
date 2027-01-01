@@ -6,8 +6,9 @@ from pathlib import Path
 
 AUTHOR = "CB"
 DESCRIPTION = (
-    "KuoSupplyBridge v0.3.1: Server-only bridge connecting KUO: Standalone, PZA's Supply Lines, "
-    "The Wasteland Remembers, PZA's Service Record & Open Arms. Zero client parity impact. GPL-3.0-or-later."
+    "KuoSupplyBridge v0.4.0: Client + server bridge connecting KUO: Standalone, PZA's Supply Lines, "
+    "The Wasteland Remembers, PZA's Service Record, Open Arms & Fiefdom. Adds Mark-for-Sale cage UI, "
+    "dynamic slave labour pricing, and zero-free-money war contracts. GPL-3.0-or-later."
 )
 
 

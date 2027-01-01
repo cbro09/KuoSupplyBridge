@@ -1,10 +1,10 @@
 {
   "id": "cb.kuosupplybridge",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "apiVersion": 11,
-  "serverOnly": true,
+  "serverOnly": false,
   "gameVersion": ">=0.56.0",
-  "loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms"],
+  "loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms", "Fiefdom"],
   "assemblies": ["KuoSupplyBridge.dll"],
   "entry": "KuoSupplyBridge.KuoSupplyBridgeMod"
 }

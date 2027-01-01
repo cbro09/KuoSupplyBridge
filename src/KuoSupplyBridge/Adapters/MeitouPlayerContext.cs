@@ -81,9 +81,32 @@ public sealed class MeitouPlayerContext : IPlayerContext
 
     public bool PayCats(long cats) => PayCatsToFaction(-1, cats);
 
-    public bool PayCatsToFaction(int factionIndex, long cats)
+    public bool IsHumanFaction(int factionIndex)
     {
-        if (_world is not { } world || cats <= 0) return false;
+        if (_world is not { } world || factionIndex < 0) return false;
+        try
+        {
+            var factions = world.Players.Factions;
+            for (int i = 0; i < factions.Count; i++)
+            {
+                var f = factions[i];
+                if (f.Index == factionIndex && f.Exists && !f.Dissolved)
+                    return true;
+            }
+            return world.Player is { Exists: true } p && p.Faction == factionIndex;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public bool PayCatsToFaction(int factionIndex, long cats) =>
+        cats > 0 && AdjustCatsForFaction(factionIndex, cats) > 0;
+
+    public long AdjustCatsForFaction(int factionIndex, long delta)
+    {
+        if (_world is not { } world || delta == 0) return 0;
 
         try
         {
@@ -95,8 +118,10 @@ public sealed class MeitouPlayerContext : IPlayerContext
                     var f = factions[i];
                     if (f.Index == factionIndex && f.Exists && !f.Dissolved)
                     {
-                        f.Money += cats;
-                        return true;
+                        long before = f.Money;
+                        long after = Math.Max(0L, before + delta);
+                        f.Money = after;
+                        return after - before;
                     }
                 }
             }
@@ -105,20 +130,24 @@ public sealed class MeitouPlayerContext : IPlayerContext
             {
                 var f = factions[i];
                 if (!f.Exists || f.Dissolved) continue;
-                f.Money += cats;
-                return true;
+                long before = f.Money;
+                long after = Math.Max(0L, before + delta);
+                f.Money = after;
+                return after - before;
             }
 
             if (world.Player is { Exists: true } p)
             {
-                p.Money += cats;
-                return true;
+                long before = p.Money;
+                long after = Math.Max(0L, before + delta);
+                p.Money = after;
+                return after - before;
             }
-            return false;
+            return 0;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return false;
+            return 0;
         }
     }
 

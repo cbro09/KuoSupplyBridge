@@ -145,6 +145,27 @@ public sealed class BridgeSettings
     [Setting("Split multi-clan rewards", Server = true, Hint = "Splits wartime contract Cats evenly when multiple player clans participate in the same contract (turn off to pay each participating clan in full).")]
     public bool SplitMultiClanRewards { get; set; } = true;
 
+    [Setting("Require active participation", Server = true, Hint = "Zero free money: SiegeRelief/SupplyCrisis require real food sold into the town (or Fiefdom food caravan), and BreakAssault/ClearOutlawCamp require actual combat hits or kills.")]
+    public bool RequireActiveParticipation { get; set; } = true;
+
+    [Setting("Min food units for relief", Server = true, Min = 1, Max = 50, Step = 1, Hint = "Minimum food units a clan must sell into a besieged or starving town to qualify for SiegeRelief/SupplyCrisis contract payout.")]
+    public int MinFoodUnitsForRelief { get; set; } = 5;
+
+    [Setting("Dynamic slave labour market", Server = true, Hint = "Links NPC Slave Shop sales and Fiefdom marked-slave caravan exports to Supply Lines Good.Labour stock and live supply/demand price multiplier.")]
+    public bool BridgeSlaveLabour { get; set; } = true;
+
+    [Setting("Labour per slave sold", Server = true, Min = 0.25, Max = 5.0, Step = 0.25, Hint = "Supply Lines 'labour' stock added on slave sale (and subtracted on slave purchase to block buy/resell loops).")]
+    public double LabourPerSlaveSold { get; set; } = 1.0;
+
+    [Setting("Slave price min multiplier", Server = true, Min = 0.20, Max = 1.00, Step = 0.05, Hint = "Lowest slave sale price multiplier when a town is flooded with labour.")]
+    public double SlavePriceMinMult { get; set; } = 0.50;
+
+    [Setting("Slave price max multiplier", Server = true, Min = 1.00, Max = 3.00, Step = 0.10, Hint = "Highest slave sale price multiplier when a town is starved for labour.")]
+    public double SlavePriceMaxMult { get; set; } = 2.00;
+
+    [Setting("Max slaves per caravan trip", Server = true, Min = 1, Max = 16, Step = 1, Hint = "Maximum captives explicitly marked 'Mark for Sale' exported per Fiefdom caravan arrival at a Slaver NPC town.")]
+    public int MaxSlavesPerCaravanTrip { get; set; } = 4;
+
     [Setting("Log daily summary", Server = true, Hint = "Writes a concise daily bridge telemetry line to the server log.")]
     public bool DailyLog { get; set; } = true;
 }
@@ -270,6 +291,8 @@ public sealed record SupplyNodeSnapshot(
     float X = 0f,
     float Z = 0f);
 
+public sealed record SlaverRateEntry(string NodeId, string TownName, double Multiplier);
+
 public sealed record BridgeConfigSnapshot(
     bool Enabled,
     bool ChargeMobilization,
@@ -316,7 +339,14 @@ public sealed record BridgeConfigSnapshot(
     bool BridgeDiplomacyAndLeaders = true,
     bool BridgeServiceRecord = true,
     bool BridgeOpenArms = true,
-    bool SplitMultiClanRewards = true)
+    bool SplitMultiClanRewards = true,
+    bool RequireActiveParticipation = true,
+    int MinFoodUnitsForRelief = 5,
+    bool BridgeSlaveLabour = true,
+    double LabourPerSlaveSold = 1.0,
+    double SlavePriceMinMult = 0.50,
+    double SlavePriceMaxMult = 2.00,
+    int MaxSlavesPerCaravanTrip = 4)
 {
     public static BridgeConfigSnapshot From(BridgeSettings s) => new(
         s.Enabled,
@@ -364,7 +394,14 @@ public sealed record BridgeConfigSnapshot(
         s.BridgeDiplomacyAndLeaders,
         s.BridgeServiceRecord,
         s.BridgeOpenArms,
-        s.SplitMultiClanRewards);
+        s.SplitMultiClanRewards,
+        s.RequireActiveParticipation,
+        Math.Clamp(s.MinFoodUnitsForRelief, 1, 50),
+        s.BridgeSlaveLabour,
+        Math.Clamp(s.LabourPerSlaveSold, 0.25, 5.0),
+        Math.Clamp(s.SlavePriceMinMult, 0.20, 1.00),
+        Math.Clamp(s.SlavePriceMaxMult, 1.00, 3.00),
+        Math.Clamp(s.MaxSlavesPerCaravanTrip, 1, 16));
 }
 
 public sealed class BridgeStats
@@ -398,6 +435,9 @@ public sealed class BridgeStats
     public long ServiceRecordBattles;
     public double OpenArmsLabourUnits;
     public long OpenArmsRebellions;
+    public long SlavesSoldToLabour;
+    public long FiefdomSlavesExported;
+    public long SlaveMarketCatsDelta;
     public long Errors;
 }
 
@@ -441,6 +481,12 @@ public interface ISupplySink
     void BumpRoadRisk(string nodeId, int targetMin = 1, int cap = 5);
     int DecayRoadRisk(int steps = 1);
     double AddStock(string nodeId, string good, double amount) => 0;
+    double RemoveStock(string nodeId, string good, double amount) => 0;
+    double RecordPlayerTradeMoney(string nodeId, double catsDelta) => 0;
+    double GetLabourPriceMultiplier(string nodeId) => 1.0;
+    bool IsSlaverTown(string nodeId) => false;
+    string? ClassifyItemGood(string itemRecordId) => null;
+    IReadOnlyList<SlaverRateEntry> GetSlaverMarketRates(double minMult, double maxMult) => [];
     int CalmRoadRisk(string nodeId, int delta = 1) => 0;
 }
 
@@ -471,6 +517,8 @@ public interface IPlayerContext
     IReadOnlyList<int> GetNearbyPlayerFactions(float x, float z, double radius) => IsAnyPlayerNear(x, z, radius) ? [-1] : [];
     IReadOnlyList<int> GetActivePlayerFactions() => [-1];
     bool PayCatsToFaction(int factionIndex, long cats) => PayCats(cats);
+    long AdjustCatsForFaction(int factionIndex, long delta) => delta > 0 && PayCatsToFaction(factionIndex, delta) ? delta : 0;
+    bool IsHumanFaction(int factionIndex) => false;
     bool AdjustFactionRelationForFaction(int factionIndex, string factionIdOrName, float delta) => AdjustFactionRelation(factionIdOrName, delta);
     int ResolveFactionIndex(string factionIdOrName) => -1;
 }

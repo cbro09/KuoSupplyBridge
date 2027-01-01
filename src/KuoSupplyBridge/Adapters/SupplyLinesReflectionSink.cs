@@ -24,23 +24,34 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
     MethodInfo? _addTreasuryMethod;
     MethodInfo? _tryConsumeMethod;
     MethodInfo? _recordEventMethod;
+    MethodInfo? _goodOfMethod;
 
-    // Optional deep SupplyWorld hooks (for SetBesieged, ApplyRaidShock, RaiderHome, road hazard)
+    // Optional deep SupplyWorld hooks (for SetBesieged, ApplyRaidShock, RaiderHome, road hazard, labour pricing)
     FieldInfo? _worldField;
     MethodInfo? _findNodeMethod;
     MethodInfo? _setBesiegedMethod;
     MethodInfo? _applyRaidShockMethod;
     MethodInfo? _raiderHomeMethod;
     MethodInfo? _addStockMethod;
+    MethodInfo? _removeStockMethod;
+    MethodInfo? _recordPlayerTradeMoneyMethod;
+    MethodInfo? _priceMultiplierMethod;
+    MethodInfo? _capMethod;
+    FieldInfo? _nodeStockField;
+    object? _labourGoodValue;
+    int _labourGoodIndex = -1;
+    PropertyInfo? _nodesProp;
     PropertyInfo? _roadsProp;
 
     bool _triedBind;
     bool _bound;
     bool _hasDeep;
+    bool _hasLabourPricing;
     string _status = "not bound";
 
     public bool IsBound => _bound;
     public bool HasDeepWorldHooks => _hasDeep;
+    public bool HasLabourPricing => _hasLabourPricing;
     public string StatusText => _status;
 
     public bool IsActive
@@ -94,6 +105,7 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
             _tryConsumeMethod = _apiType.GetMethod("TryConsume", AnyStatic, [typeof(string), typeof(string), typeof(double), typeof(string)]);
             _recordEventMethod = _apiType.GetMethod("RecordEvent", AnyStatic,
                 [typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(double)]);
+            _goodOfMethod = _apiType.GetMethod("GoodOf", AnyStatic, [typeof(string)]);
 
             if (_activeProp == null || _addTreasuryMethod == null || _tryConsumeMethod == null || _recordEventMethod == null)
             {
@@ -107,17 +119,39 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
             {
                 var wt = _worldField.FieldType;
                 _findNodeMethod = wt.GetMethod("Find", AnyInstance, [typeof(string)]);
+                var nodeType = _findNodeMethod?.ReturnType ?? typeof(object);
                 _setBesiegedMethod = wt.GetMethod("SetBesieged", AnyInstance, [typeof(string), typeof(bool)]);
                 _applyRaidShockMethod = wt.GetMethod("ApplyRaidShock", AnyInstance,
                     [typeof(string), typeof(string), typeof(double?), typeof(string)]);
-                _raiderHomeMethod = wt.GetMethod("RaiderHome", AnyInstance, [typeof(string), wt.GetMethod("Find", AnyInstance, [typeof(string)])?.ReturnType ?? typeof(object)]);
+                _raiderHomeMethod = wt.GetMethod("RaiderHome", AnyInstance, [typeof(string), nodeType]);
                 _addStockMethod = wt.GetMethod("AddStock", AnyInstance, [typeof(string), typeof(string), typeof(double)]);
+                _removeStockMethod = wt.GetMethod("RemoveStock", AnyInstance, [typeof(string), typeof(string), typeof(double)]);
+                _recordPlayerTradeMoneyMethod = wt.GetMethod("RecordPlayerTradeMoney", AnyInstance, [typeof(string), typeof(double)]);
+                _nodesProp = wt.GetProperty("Nodes", AnyInstance);
                 _roadsProp = wt.GetProperty("Roads", AnyInstance);
+                _nodeStockField = nodeType.GetField("Stock", AnyInstance);
+
+                // Resolve PZA.SupplyLines.Good.Labour & SupplyWorld.PriceMultiplier(Node, Good) + Cap(Node, Good)
+                var goodType = wt.Assembly.GetType("PZA.SupplyLines.Good");
+                if (goodType != null && goodType.IsEnum && Enum.TryParse(goodType, "Labour", ignoreCase: true, out var labourVal))
+                {
+                    _labourGoodValue = labourVal;
+                    _labourGoodIndex = Convert.ToInt32(labourVal);
+                    _priceMultiplierMethod = wt.GetMethod("PriceMultiplier", AnyInstance, [nodeType, goodType]);
+                    _capMethod = wt.GetMethod("Cap", AnyInstance, [nodeType, goodType]);
+                }
+
                 _hasDeep = _setBesiegedMethod != null && _applyRaidShockMethod != null;
+                _hasLabourPricing = _findNodeMethod != null && _labourGoodValue != null &&
+                    ((_priceMultiplierMethod != null) || (_capMethod != null && _nodeStockField != null));
             }
 
             _bound = true;
-            _status = _hasDeep ? "linked to EconomyApi v4 + SupplyWorld deep hooks" : "linked to EconomyApi v4 (public API fallback)";
+            var parts = new List<string>();
+            parts.Add(_hasDeep ? "SupplyWorld deep hooks" : "public API fallback");
+            if (_hasLabourPricing) parts.Add("labour pricing");
+            if (_goodOfMethod != null) parts.Add("item classification");
+            _status = $"linked to EconomyApi v4 + {string.Join(" + ", parts)}";
             _log(_status);
             return true;
         }
@@ -288,6 +322,168 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
             return 0;
         }
     }
+
+    public double RemoveStock(string nodeId, string good, double amount)
+    {
+        if (!_bound || _removeStockMethod == null || string.IsNullOrEmpty(nodeId) || string.IsNullOrEmpty(good) ||
+            !(amount > 0) || !double.IsFinite(amount) || _worldField?.GetValue(null) is not { } world)
+            return 0;
+
+        try
+        {
+            var res = _removeStockMethod.Invoke(world, [nodeId, good, amount]);
+            return res is double d && double.IsFinite(d) && d > 0 ? d : 0;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 0;
+        }
+    }
+
+    public double RecordPlayerTradeMoney(string nodeId, double catsDelta)
+    {
+        if (!_bound || _recordPlayerTradeMoneyMethod == null || string.IsNullOrEmpty(nodeId) ||
+            !double.IsFinite(catsDelta) || catsDelta == 0 || _worldField?.GetValue(null) is not { } world)
+            return 0;
+
+        try
+        {
+            var res = _recordPlayerTradeMoneyMethod.Invoke(world, [nodeId, catsDelta]);
+            return res is double d && double.IsFinite(d) ? d : 0;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 0;
+        }
+    }
+
+    public double GetLabourPriceMultiplier(string nodeId)
+    {
+        if (!_hasLabourPricing || string.IsNullOrEmpty(nodeId) || _worldField?.GetValue(null) is not { } world)
+            return 1.0;
+
+        try
+        {
+            var node = _findNodeMethod!.Invoke(world, [nodeId]);
+            return node == null ? 1.0 : ComputeLabourMultiplier(world, node);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 1.0;
+        }
+    }
+
+    double ComputeLabourMultiplier(object world, object node)
+    {
+        // Honour SupplyLines' native PriceMultiplier if a future version prices Good.Labour directly.
+        if (_priceMultiplierMethod != null && _labourGoodValue != null)
+        {
+            var res = _priceMultiplierMethod.Invoke(world, [node, _labourGoodValue]);
+            if (res is double d && double.IsFinite(d) && d > 0 && Math.Abs(d - 1.0) > 0.0001)
+                return d;
+        }
+
+        // Otherwise compute live supply/demand curve from real Node.Stock[Labour] / SupplyWorld.Cap(node, Labour):
+        //   0% full (starved) -> 2.00x | 50% full (balanced) -> 1.00x | 100% full (flooded) -> 0.60x
+        if (_capMethod != null && _nodeStockField != null && _labourGoodValue != null && _labourGoodIndex >= 0)
+        {
+            var capObj = _capMethod.Invoke(world, [node, _labourGoodValue]);
+            if (capObj is double cap && double.IsFinite(cap) && cap > 0 &&
+                _nodeStockField.GetValue(node) is double[] stockArr &&
+                (uint)_labourGoodIndex < (uint)stockArr.Length)
+            {
+                double stock = Math.Max(0.0, stockArr[_labourGoodIndex]);
+                double frac = Math.Clamp(stock / cap, 0.0, 1.0);
+                return frac <= 0.5
+                    ? 2.0 - 2.0 * frac          // 0.0 -> 2.0, 0.5 -> 1.0
+                    : 1.0 - 0.8 * (frac - 0.5); // 0.5 -> 1.0, 1.0 -> 0.6
+            }
+        }
+        return 1.0;
+    }
+
+    public bool IsSlaverTown(string nodeId)
+    {
+        if (!_bound || _findNodeMethod == null || string.IsNullOrEmpty(nodeId) || _worldField?.GetValue(null) is not { } world)
+            return false;
+
+        try
+        {
+            var node = _findNodeMethod.Invoke(world, [nodeId]);
+            if (node == null) return false;
+            var holder = node.GetType().GetProperty("Holder", AnyInstance)?.GetValue(node);
+            return holder?.GetType().GetProperty("Slaver", AnyInstance)?.GetValue(holder) is true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public string? ClassifyItemGood(string itemRecordId)
+    {
+        if (!_bound || _goodOfMethod == null || string.IsNullOrWhiteSpace(itemRecordId)) return null;
+        try
+        {
+            return _goodOfMethod.Invoke(null, [itemRecordId]) as string;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    public IReadOnlyList<SlaverRateEntry> GetSlaverMarketRates(double minMult, double maxMult)
+    {
+        var list = new List<SlaverRateEntry>();
+        if (!_hasLabourPricing || _nodesProp == null || _worldField?.GetValue(null) is not { } world)
+            return list;
+
+        try
+        {
+            var namesById = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var row in GetNodes())
+                if (!string.IsNullOrEmpty(row.NodeId) && !string.IsNullOrEmpty(row.Name))
+                    namesById[row.NodeId] = row.Name;
+
+            if (_nodesProp.GetValue(world) is not IEnumerable nodes) return list;
+            foreach (var node in nodes)
+            {
+                if (node == null) continue;
+                var nt = node.GetType();
+                if (nt.GetProperty("IsPlayerBase", AnyInstance)?.GetValue(node) is true) continue;
+                if (nt.GetProperty("Asleep", AnyInstance)?.GetValue(node) is true) continue;
+                var holder = nt.GetProperty("Holder", AnyInstance)?.GetValue(node);
+                if (holder?.GetType().GetProperty("Slaver", AnyInstance)?.GetValue(holder) is not true) continue;
+                if (nt.GetProperty("Id", AnyInstance)?.GetValue(node) is not string id || string.IsNullOrEmpty(id)) continue;
+
+                double raw = ComputeLabourMultiplier(world, node);
+                double mult = double.IsFinite(raw) && raw > 0 ? Math.Clamp(raw, minMult, maxMult) : 1.0;
+                string name = namesById.TryGetValue(id, out var n) ? n : id;
+                list.Add(new SlaverRateEntry(id, name, Math.Round(mult, 2)));
+            }
+
+            list.Sort((a, b) =>
+            {
+                int cmp = b.Multiplier.CompareTo(a.Multiplier);
+                return cmp != 0 ? cmp : string.Compare(a.TownName, b.TownName, StringComparison.Ordinal);
+            });
+            return list;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return list;
+        }
+    }
+
+    public static bool IsFoodGood(string? good) =>
+        good is not null &&
+        (string.Equals(good, "grain", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(good, "rice", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(good, "cactus", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(good, "meat", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(good, "fruit", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(good, "food", StringComparison.OrdinalIgnoreCase));
 
     public int CalmRoadRisk(string nodeId, int delta = 1)
     {

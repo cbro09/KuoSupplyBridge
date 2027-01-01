@@ -1,24 +1,19 @@
 [h1]KuoSupplyBridge[/h1]
-[i]Server-only C# bridge hooking [b]KUO: Standalone[/b], [b]PZA's Supply Lines[/b], [b]The Wasteland Remembers[/b], [b]PZA's Service Record[/b], and [b]Open Arms[/b].[/i]
+[i]Client + server C# bridge hooking [b]KUO: Standalone[/b], [b]PZA's Supply Lines[/b], [b]The Wasteland Remembers[/b], [b]PZA's Service Record[/b], [b]Open Arms[/b], and [b]Fiefdom[/b].[/i]
 
 [hr][/hr]
 
-[h2]What It Does[/h2]
+[h2]What It Does (v0.4.0)[/h2]
 [b]KuoSupplyBridge[/b] connects the living world systems in your MeitouClient modpack into one seamless, balanced, server-authoritative loop with zero compile-time dependencies:
 
 [list]
-[*][b]March & raid mobilization:[/b] Deducts staging town treasury cats, food, and arms when KUO launches an assault or raid.
-[*][b]Active siege pressure:[/b] Sets Supply Lines' native [code]Besieged[/code] flag and drains food, arms, and medkits hourly while an army sits at a town's walls (safely tracks overlapping sieges).
-[*][b]Off-screen caravan ambushes:[/b] Hooks KUO's [code]Warfare.Ambushes[/code] and town [code]pressure[/code] to bump road hazard and drain food/arms from pressured towns.
-[*][b]Hourly road-risk decay:[/b] Decays [code]HostileBandsNear[/code] by 1/hour so frontier roads recover after wars end (auto-skipped if Dustlife is loaded).
-[*][b]Raid & conquest plunder:[/b] Calls Supply Lines' [code]ApplyRaidShock[/code] on winning raids and town conquests, spawning real road loot caravans home.
-[*][b]Starvation → war exhaustion & army scaling:[/b] Applies daily KUO attrition ([code]Warfare.AddLoss[/code]) to starving warring nations and scales [code]Warfare.Army[/code] caps between [code]0.50x[/code] and [code]1.15x[/code].
-[*][b]The Wasteland Remembers news & Jobs contracts:[/b] Publishes wars, sieges, ambushes, conquests, diplomacy, and leader falls to TWR, and posts up to 5 synced contracts ([i]Siege Relief[/i], [i]Break Assault[/i], [i]Supply Crisis[/i], [i]Clear Camp[/i]) into [b]U → Jobs[/b] with anti-AFK proximity/Fiefdom verification, Cats payouts, heat pardon, and Squad History notes.
-[*][b]KUO Career Merit & balanced enemy blowback:[/b] Player-involved contracts earn capped KUO Career Merit ([i]Break Assault[/i] +15, [i]Supply/Outlaw[/i] +8, daily cap 24) and draw tiered retaliation from the attacker (+10 heat / -5 relation for combat; +5 heat / -2 relation for supply runs).
-[*][b]Outlaw Camps ↔ Supply Lines + NPC strikes:[/b] Active TWR outlaw camps choke nearby trade roads and post [i]Clear Camp[/i] jobs. Both players and healthy town garrisons / KUO patrols (respecting TWR cooldowns) can strike camps to reopen roads.
-[*][b]Diplomacy & peace cleanup:[/b] Truces lower border road risk and auto-close stale wartime contracts between the two nations.
-[*][b]Service Record & Open Arms hooks:[/b] Major battle wins become TWR Moments + road relief + light KUO attrition; Open Arms slave work hours generate Supply Lines [code]labour[/code] stock and rebellions log to Squad History.
-[*][b]Supply Ledger integration:[/b] Publishes [code]kuo_march[/code], [code]kuo_raid[/code], [code]kuo_ambush[/code], [code]kuo_siege_drain[/code], [code]kuo_raid_plunder[/code], [code]kuo_town_taken[/code], [code]kuo_famine_attrition[/code], [code]kuo_contract_done[/code], [code]kuo_outlaw_cleared[/code], [code]kuo_npc_cleared_camp[/code], and [code]kuo_road_cleared[/code] into [b]Shift+U[/b].
+[*][b]In-game [code]Mark for Sale[/code] cage button (v0.4.0):[/b] Click any occupied cage you own to toggle [b]Mark for Sale[/b] / [b]Queued for Sale (Cancel)[/b] (MP-synced). Tooltip shows the top 3 paying Slaver NPC towns and their live labour multipliers. Recruits, working slaves, and unmarked prisoners are [i]never[/i] sold.
+[*][b]Dynamic slave labour market (v0.4.0):[/b] Hooks NPC Slave Shop sales and purchases directly into Supply Lines [code]Good.Labour[/code] stock (+1.0 sold / -1.0 bought to block buy/resell loops) on a live scarcity curve from [code]Node.Stock[Labour] / Cap[/code] ([b]2.00x[/b] starved → [b]1.00x[/b] balanced → [b]0.60x[/b] flooded).
+[*][b]Fiefdom caravan marked-slave export (v0.4.0):[/b] Outgoing Fiefdom caravans reaching Slaver NPC towns export only captives marked [b]Mark for Sale[/b] (up to 4 per trip) at live labour prices, releasing them cleanly from cages before paying your clan purse.
+[*][b]Zero-free-money war contracts (v0.4.0):[/b] [i]Siege Relief[/i] & [i]Supply Crisis[/i] require a clan to actually sell food (≥ 5 units, non-buyback, or via Fiefdom food caravan) into the town. [i]Break Assault[/i] & [i]Clear Camp[/i] require actual combat hits or kills nearby.
+[*][b]March mobilization, sieges, ambushes & plunder:[/b] Bills KUO marches, sets Supply Lines [code]Besieged[/code] flags and drains towns hourly, disrupts supplies on ambushes, decays road risk hourly (Dustlife-aware), applies starvation attrition, scales [code]Warfare.Army[/code] caps, and triggers [code]ApplyRaidShock[/code] loot caravans.
+[*][b]The Wasteland Remembers & Jobs contracts:[/b] Posts wars, sieges, diplomacy, and leader falls to TWR plus up to 5 synced contracts in [b]U → Jobs[/b] with capped KUO Career Merit, tiered retaliation, outlaw camp loop + NPC strikes, Service Record moments, and Open Arms labour.
+[*][b]Clans (multi-faction) mode:[/b] Per-clan participation, reward splitting, per-clan daily merit caps, and targeted retaliation.
 [/list]
 
 [h2]Mods It Works With & Compatibility[/h2]
@@ -26,34 +21,25 @@
 [*][b]Core — MeitouClient v0.56.0+[/b] (built against [b]v0.59.2[/b], .NET 11, API 11). Does nothing in vanilla Kenshi.
 [*][b]Core — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173]KUO: Standalone[/url][/b] (by BeatTheCount)
 [*][b]Core — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634]PZA's Supply Lines[/url][/b] (by PZA)
-[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189]The Wasteland Remembers[/url][/b] (news, Jobs contracts, outlaw camps, heat/pardons, Moments)
-[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3845303993]PZA's Service Record[/url][/b] (major battle wins → TWR Moments, road relief, KUO attrition)
-[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3849771364]Open Arms[/url][/b] (slave work hours → Supply Lines [code]labour[/code]; rebellions → Squad History)
-[*][b]Synergy — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260]Fiefdom[/url]:[/b] Supply Lines natively links with Fiefdom, so your outpost traders sell straight into war shortages, receive labour stock, and count toward relief contract payouts.
-[*][b]Server-only ([code]"serverOnly": true[/code]):[/b] Zero client install or parity impact on multiplayer servers.
-[*][b]Graceful degradation:[/b] Zero hard dependencies. Any missing mod fails closed without crashing your save.
-[*][b]Save safe:[/b] Uses [code]IModSaveData[/code] (format v5, backward-compatible with v1–v4).
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189]The Wasteland Remembers[/url][/b]
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3845303993]PZA's Service Record[/url][/b]
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3849771364]Open Arms[/url][/b]
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260]Fiefdom[/url][/b] (caravan food credit + marked-slave export)
+[*][b]Client + Server ([code]"serverOnly": false[/code]):[/b] Install on both server and joining clients so everyone gets the in-game [b]Mark for Sale[/b] cage button and live rate tooltip.
+[*][b]Save safe:[/b] Format v7, backward-compatible with v1–v6 saves. Zero hard dependencies; fails closed if any optional mod is missing.
 [/list]
 
 [h2]Install[/h2]
 [list]
-[*][b]Solo / Listen Host / Workshop:[/b] Subscribe and enable [b]KuoSupplyBridge[/b] in the Meitou launcher ([code]meitou.json[/code] declares [code]loadAfter[/code] for all 5 bridged mods).
-[*][b]Dedicated Server:[/b] Drop [code]KuoSupplyBridge.dll[/code] and [code]meitou.json[/code] into [code]<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/[/code] (e.g. [code]/home/container/data/plugins/KuoSupplyBridge/[/code] on Pelican — no [code]mods.cfg[/code] entry needed).
+[*][b]Solo / Listen Host / Clients / Dedicated Server:[/b] Put [code]KuoSupplyBridge.dll[/code], [code]meitou.json[/code], and [code]KuoSupplyBridge.mod[/code] in [code]mods/KuoSupplyBridge/[/code] and enable [code]KuoSupplyBridge.mod[/code] at the end of [code]mods.cfg[/code].
+[*][b]Upgrading from v0.3.x?[/b] Delete the old server-only copy from [code]data/plugins/KuoSupplyBridge/[/code] so it is not loaded twice.
 [/list]
 
-[h2]Logs, Console Commands & Settings[/h2]
-Every toggle and tuning knob is exposed under [b]Settings → Mods[/b] with [code]Server = true[/code]. To pre-seed settings on a dedicated server, add a [code]"cb.kuosupplybridge"[/code] block under top-level [code]"modSettings"[/code] in [code]<MEITOU_DATA_DIR>/meitou.user.json[/code].
-
-On [b]dedicated servers[/b], verify the link by checking [code]data/logs/log.txt[/code] for the automatic one-time [code]bridge link ready:[/code] summary logged on first world tick (MeitouClient RCON / Admin Web UI does not dispatch mod console commands). On solo / listen-host saves (in-game tilde console) or headless [code]--control-port[/code], you can also run:
-[code]
-kuobridge test-link
-kuobridge status
-[/code]
+[h2]Settings & Diagnostics[/h2]
+All 54 settings appear in [b]Options → Mods → KuoSupplyBridge[/b] ([code]Server = true[/code]) and can be pre-seeded in [code]data/meitou.user.json[/code] under [code]"modSettings"[/code]. Check [code]data/logs/log.txt[/code] for [code]bridge link ready:[/code] on first world tick, or run [code]kuobridge test-link[/code] / [code]kuobridge status[/code] in solo console / headless [code]--control-port[/code].
 
 [h2]Credits & Source[/h2]
 [list]
-[*]KUO: Standalone by [b]BeatTheCount[/b]
-[*]PZA's Supply Lines by [b]PZA[/b]
-[*]Built on [b]MeitouClient[/b] (VlcekM & contributors)
-[*]Source code & issue tracker (GPL-3.0-or-later): [url=https://github.com/cbro09/KuoSupplyBridge]github.com/cbro09/KuoSupplyBridge[/url]
+[*]KUO: Standalone by [b]BeatTheCount[/b] | PZA's Supply Lines by [b]PZA[/b] | Built on [b]MeitouClient[/b]
+[*]Source & releases (GPL-3.0-or-later): [url=https://github.com/cbro09/KuoSupplyBridge]github.com/cbro09/KuoSupplyBridge[/url]
 [/list]

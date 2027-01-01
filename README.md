@@ -1,9 +1,15 @@
 # KuoSupplyBridge
 
-Thin, zero-compile-dependency **server-only** (`"serverOnly": true`, `"apiVersion": 11`) MeitouClient C# bridge connecting **KUO: Standalone** (`KuoLivingWorld`), **PZA's Supply Lines** (`SupplyLines.Meitou`), **The Wasteland Remembers** (`WastelandApi` v11), **PZA's Service Record** (`ServiceRecordApi`), and **Open Arms** (`open.arms`).
+Thin, zero-compile-dependency **client + server** (`"serverOnly": false`, `"apiVersion": 11`) MeitouClient C# bridge connecting **KUO: Standalone** (`KuoLivingWorld`), **PZA's Supply Lines** (`SupplyLines.Meitou`), **The Wasteland Remembers** (`WastelandApi` v11), **PZA's Service Record** (`ServiceRecordApi`), **Open Arms** (`open.arms`), and **Fiefdom** (`FiefdomApi`).
 
 ## Features
 
+- **In-game `Mark for Sale` cage button *(v0.4.0)*** — click any occupied cage you own and toggle **`Mark for Sale`** / **`Queued for Sale (Cancel)`** (MP-synced command + snapshot extra). Shows the top 3 Slaver NPC towns and their live labour payout multipliers right in the tooltip. **Only** captives you explicitly mark are ever exported — recruits, working slaves, and unmarked prisoners are never touched.
+- **Dynamic slave labour market *(v0.4.0)*** — hooks NPC Slave Shop sales (`CharacterTrading.Sell`) and purchases (`BuyFree`) directly into Supply Lines `Good.Labour` stock (`+1.0` per sale, `-1.0` per purchase to block buy/resell loops) using a live scarcity curve computed from `Node.Stock[Labour] / SupplyWorld.Cap(node, Labour)` (`0%` starved → **`2.00×`**, `50%` balanced → **`1.00×`**, `100%` flooded → **`0.60×`**, honouring `SupplyWorld.PriceMultiplier` if a future Supply Lines release prices `Labour` directly).
+- **Fiefdom caravan marked-slave export *(v0.4.0)*** — when your Fiefdom trader caravan visits a Slaver NPC town (`Profile.Slaver = true`), it automatically exports up to `MaxSlavesPerCaravanTrip` (default 4) captives you marked `Mark for Sale` in that town's cages at the destination's live labour multiplier, cleanly releasing them from cages & slave state before paying your clan purse and recording `kuo_fiefdom_slave_export` in the Supply Ledger.
+- **Zero-free-money contract verification *(v0.4.0)*** — `RequireActiveParticipation` defaults to **`true`**:
+  - `Siege Relief` & `Supply Crisis` require a clan to **actually sell food** (`≥ MinFoodUnitsForRelief`, default 5 units, non-buyback via `ITradeObserver.Traded` or your Fiefdom food caravan via `FiefdomApi.RegisterCaravanSaleHandler`) into the town. Standing nearby or owning an unrelated Fiefdom earns **0 Cats**.
+  - `Break Assault` & `Clear Camp` require a clan to **actually land combat hits or kills** (`ICombatHitObserver` / `ICharacterDeathObserver`) near the town or outlaw camp.
 - **Mobilization logistics** — deducts staging town treasury cats, food, and arms when KUO launches a siege or raid (`ChargeMobilization`).
 - **Live siege pressure** — sets Supply Lines `Besieged` flags and drains town food/arms/meds each hour while an assault stands at the walls (`DrainBesiegedTowns`). Safely tracks overlapping sieges so flags clear only when all sieges end.
 - **Off-screen caravan ambushes** — watches KUO's `Warfare.Ambushes` counter and town `pressure` map to bump road hazard and drain food/arms from pressured towns (`AmbushSupplyDisruption`, `AmbushFoodDrain`, `AmbushArmsDrain`).
@@ -11,16 +17,16 @@ Thin, zero-compile-dependency **server-only** (`"serverOnly": true`, `"apiVersio
 - **Starvation → war exhaustion** — applies daily KUO attrition (`Warfare.AddLoss`) to warring nations whose average Supply Lines `Fed` drops below the famine threshold (`FamineWarExhaustion`).
 - **Raid & conquest plunder** — calls `SupplyWorld.ApplyRaidShock` on won raids and town conquests so loot caravans walk home (with automatic fallback to public `EconomyApi.TryConsume` if internal hooks ever shift).
 - **Supply-health army scaling** — optional Harmony postfix on `KuoLivingWorld.Warfare.Army` clamping levy caps to `[MinArmySupplyMultiplier, MaxArmySupplyMultiplier]` based on a nation's average `Fed` and `ProsperityScore`.
-- **Supply Ledger integration** — emits `kuo_march`, `kuo_raid`, `kuo_ambush`, `kuo_siege_drain`, `kuo_raid_plunder`, `kuo_town_taken`, `kuo_famine_attrition`, `kuo_contract_done`, `kuo_outlaw_cleared`, `kuo_npc_cleared_camp`, and `kuo_road_cleared` via `EconomyApi.RecordEvent`.
+- **Supply Ledger integration** — emits `kuo_march`, `kuo_raid`, `kuo_ambush`, `kuo_siege_drain`, `kuo_raid_plunder`, `kuo_town_taken`, `kuo_famine_attrition`, `kuo_contract_done`, `kuo_outlaw_cleared`, `kuo_npc_cleared_camp`, `kuo_road_cleared`, `kuo_slave_sale`, and `kuo_fiefdom_slave_export` via `EconomyApi.RecordEvent`.
 - **The Wasteland Remembers live war news** — publishes `caravan-lost`, `raid-sent`, `siege-began`, `town-fell`, `siege-broken`, `war-declared`, `truce-signed`, `warlord-fell`, and `war-contract` via `WastelandApi.ReportAtNode` (`ReportToWastelandRemembers`, `BridgeDiplomacyAndLeaders`).
-- **Dynamic Wartime & Outlaw Contracts (TWR `Jobs` tab)** — posts up to 5 reactive contracts (`Siege Relief`, `Break Assault`, `Supply Crisis`, `Clear Camp`) into TWR's multiplayer-synced **Squad Record → `Jobs` tab** (`U` key) with anti-AFK proximity/Fiefdom verification, automatic Cats payout, TWR faction heat pardon, and Squad History notes (`DynamicWarContracts`). Zero client install required.
+- **Dynamic Wartime & Outlaw Contracts (TWR `Jobs` tab)** — posts up to 5 reactive contracts (`Siege Relief`, `Break Assault`, `Supply Crisis`, `Clear Camp`) into TWR's multiplayer-synced **Squad Record → `Jobs` tab** (`U` key) with active-participation verification, automatic Cats payout, TWR faction heat pardon, and Squad History notes (`DynamicWarContracts`).
 - **KUO Career Merit + balanced enemy retaliation *(v0.3.0)*** — completing player-involved contracts awards capped **KUO Career Merit** (`Break Assault`: +15, `Supply/Relief/Outlaw`: +8, daily cap 24) and triggers tiered blowback from the attacking faction (`Break Assault`: +10 TWR heat / −5 relation; `Siege Relief` / `Supply Crisis`: +5 heat / −2 relation; none for outlaw camps).
 - **TWR Outlaw Camps ↔ Supply Lines + NPC strikes *(v0.3.0)*** — active outlaw camps near towns elevate local road risk and post `Clear Camp` jobs (`OutlawCampLoop`). Well-garrisoned towns or nearby KUO patrols can also strike camps (respecting TWR's cooldowns via `StrikeAnswer`/`HideoutStruck`), reopening trade roads and closing open jobs silently (`OutlawNpcStrikes`).
 - **KUO Diplomacy & Leader News + Peace cleanup *(v0.3.0)*** — war declarations raise border road risk & broadcast headlines; truces/peace treaties lower road risk and **auto-close stale war contracts** between those two nations; leader deaths/captures forward straight to TWR as `warlord-fell`.
 - **PZA Service Record battles *(v0.3.0)*** — major battle victories (`EnemyDown ≥ 8`) push TWR `Moment` entries, calm local Supply Lines road risk, and inflict light KUO war exhaustion on warring enemies (`BridgeServiceRecord`).
 - **Open Arms labour & rebellions *(v0.3.0)*** — converts Open Arms slave work hours (every 8 hours → 1 `"labour"` unit, capped 4/hr) into Supply Lines stock at your Fiefdom/base and logs slave rebellions (≥2 rebels rising) to TWR Squad History (`BridgeOpenArms`).
-- **Clans (multi-faction) mode *(v0.3.1)*** — tracks which player clan(s) participate near each contract town/camp (or own the supplying Fiefdom), splits Cats evenly by default (`SplitMultiClanRewards = true`; turn off to pay each participating clan in full), enforces per-clan daily KUO Career Merit caps (calling `PoliticsSystem.AwardCareerMeritForFaction` on the multi-clan `KuoLivingWorld.dll` fork, falling back cleanly on stock KUO), applies enemy retaliation **only** to participating clans, and routes Open Arms labour per outpost/base.
-- **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid/ambush counters, town pressure baseline, last attrition day, active contracts + participating clan lists, diplomacy/war baseline, chronicle cursor, per-clan daily merit tallies, outlaw NPC check day, last battle number, and Open Arms work cursor through `IModSaveData` (format v6, backward-compatible with v1–v5).
+- **Clans (multi-faction) mode *(v0.3.1)*** — tracks which player clan(s) actually delivered food or fought for each contract, splits Cats evenly by default (`SplitMultiClanRewards = true`; turn off to pay each participating clan in full), enforces per-clan daily KUO Career Merit caps (calling `PoliticsSystem.AwardCareerMeritForFaction` on the multi-clan `KuoLivingWorld.dll` fork, falling back cleanly on stock KUO), applies enemy retaliation **only** to participating clans, and routes Open Arms labour per outpost/base.
+- **Reload-safe persistence** — saves tracked assaults, siege flags, ledger cursor, raid/ambush counters, town pressure baseline, last attrition day, active contracts + participating clan lists, diplomacy/war baseline, chronicle cursor, per-clan daily merit tallies, outlaw NPC check day, last battle number, Open Arms work cursor, `MarkedForSale` captive queue, per-contract food/combat participation, and slave market stats through `IModSaveData` (format v7, backward-compatible with v1–v6).
 
 ## How It Plays (Example Scenario)
 
@@ -28,11 +34,11 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 
 1. **The Spark:** Across the border, **KUO: Standalone** declares war and launches a Holy Nation offensive on **Squin**. As the army gathers at **Stack**, `KuoSupplyBridge` bills Stack's Supply Lines treasury, food, and arms, bumps border road danger, logs `kuo_march` in your Supply Ledger (`Shift+U`), and posts `war-declared` headlines across **The Wasteland Remembers**.
 2. **The Siege, Outlaw Camps & Contracts:** Once the paladins arrive at Squin's gates, the bridge flips Squin's native `Besieged` flag and drains food, arms, and medkits hourly. Meanwhile, a known **Dust King** outlaw camp near Squin chokes its trade roads. Pressing `U` → **`Jobs`** shows live synced contracts such as **`Siege Relief: Squin`**, **`Break Assault: Squin`**, and **`Clear Camp: Dust King`** (up to 5 active across the map).
-3. **Your Move — Profit, Defend, Clear, or Sabotage:**
-   - **War Profiteers & Relief Contractors:** Send your **Fiefdom traders** into Squin at peak shortage prices (up to **2.20×**). When food hits 75%, `KuoSupplyBridge` pays **3,000c + pardon + 8 KUO Career Merit** (daily-capped) — and the Holy Nation lightly notices (+5 heat / −2 relation).
-   - **Garrison Defenders:** Ride into Squin (`ContractProximityRadius`, default 450 units) and help break the assault for **4,500c + pardon + 15 Career Merit** — earning real **Holy Nation** pushback (+10 heat / −5 relation). If nobody helped and no Fiefdom participated, the contract closes silently with no payout.
+3. **Your Move — Profit, Defend, Clear, or Export:**
+   - **War Profiteers & Relief Contractors:** Send your **Fiefdom traders** or haul food packs straight into Squin at peak shortage prices (up to **2.20×**). Once you actually sell at least 5 food units and Squin hits 75% food, `KuoSupplyBridge` pays **3,000c + pardon + 8 KUO Career Merit** (daily-capped) — and the Holy Nation lightly notices (+5 heat / −2 relation). If NPCs save the town without you, **0 Cats**.
+   - **Garrison Defenders:** Ride into Squin and actually fight the attackers (`ICombatHitObserver` / `ICharacterDeathObserver`) to earn **4,500c + pardon + 15 Career Merit** — earning real **Holy Nation** pushback (+10 heat / −5 relation).
+   - **Slave Labour Brokers:** Click any occupied cage in your outpost and hit **`Mark for Sale`** — the tooltip lists the top paying Slaver towns (e.g. `Sho-Battai 1.75x (~700c)`). Your next Fiefdom caravan reaching a Slaver NPC town ships only those marked captives out at the live labour multiplier, turning captives into real Supply Lines `"labour"` stock while leaving recruits and working slaves untouched. Dumping too many slaves into the same town drives its rate down toward **`0.60×`**.
    - **Road Clearers:** Wipe the Dust King's camp for **2,500c + pardon + 8 Merit** (zero faction retaliation) and immediate road-risk relief — or leave it too long and watch Squin's healthy garrison or a KUO patrol clear it themselves via TWR's cooldowns.
-   - **Living World Loop:** Every major battle your squad wins in **Service Record** becomes a TWR **Moment**, opens local trade roads, and chips away at warring enemy attrition. Back at base, every 8 hours worked under **Open Arms** produces real Supply Lines `labour` stock — until a rebellion hits Squad History. If **High Inquisitor Seta** falls or a truce is signed, TWR gossips immediately and stale wartime contracts auto-close cleanly.
 4. **The Aftermath Heist:** When a KUO raid sacks a town, `KuoSupplyBridge` triggers Supply Lines' `ApplyRaidShock`, sending a real physical **loot caravan** hauling half the plunder back toward the raiders' nearest town on the World Map (`M`) — ready to be tracked down and ambushed. Once the fighting ends, frontier road danger decays back to normal hour by hour.
 
 ## Mods It Works With & Compatibility
@@ -46,37 +52,33 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 - **[The Wasteland Remembers](https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189)** (`LivingWastelandMeitou`, `WastelandApi` v11) — live war/diplomacy/leader news, `Jobs`-tab contracts, outlaw camp loop + NPC strikes, faction heat/pardons, Moments, and Squad History.
 - **[PZA's Service Record](https://steamcommunity.com/sharedfiles/filedetails/?id=3845303993)** (`pza.servicerecord`, `ServiceRecordApi` v1+) — major battle wins become TWR Moments, road-risk relief, and light KUO attrition.
 - **[Open Arms](https://steamcommunity.com/sharedfiles/filedetails/?id=3849771364)** (`open.arms`) — slave work hours generate Supply Lines `labour` stock; rebellions log to TWR Squad History.
-- **[Fiefdom](https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260)** — Supply Lines natively links with Fiefdom (`FiefdomLink` / `FiefdomTowns`), so your outpost's traders sell at war-shortage prices, receive Open Arms `labour`, and count toward `Siege Relief` / `Supply Crisis` participation.
+- **[Fiefdom](https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260)** — hooks `FiefdomApi.RegisterCaravanSaleHandler` so outgoing food caravans qualify for `Siege Relief` / `Supply Crisis` contracts and caravans visiting Slaver NPC towns export **only** captives marked `Mark for Sale` at live labour prices.
 
 ### Broad Modpack Compatibility
-- **Server-only & zero parity impact:** Marked `"serverOnly": true` (`apiVersion: 11`) — works in solo saves, listen hosts, and dedicated servers. On multiplayer servers, joining clients do **not** need it installed (even for dynamic contracts, because TWR syncs the `Jobs` tab over its existing netcode).
-- **Zero FCS / data edits:** Touches no `.mod` records, assets, UI, or shaders, so it plays cleanly alongside FCS gear/animation packs, UI/shader mods (e.g. NUE, Item Markers, TimeLight), physics mods (LEAF, Sashimono), and QoL mods.
+- **Client + Server (`"serverOnly": false`, `apiVersion: 11`):** Because `v0.4.0` adds the native in-game **`Mark for Sale`** cage button and MP-synced labour rate tooltips, install `KuoSupplyBridge` on **both the server and joining client PCs** in `mods/KuoSupplyBridge/` and enable `KuoSupplyBridge.mod` in `mods.cfg` (after `ModSettings.mod`).
+- **Zero FCS / data edits:** `KuoSupplyBridge.mod` is an empty format-16 stub — touches no `.mod` records, shaders, or assets.
 - **Dustlife-aware:** Automatically skips its own hourly road-risk decay if a `Dustlife*` assembly is loaded so road danger never double-decays.
 - **Fail-closed:** Zero hard dependencies are declared in `meitou.json` — if any bridged mod is absent or changes internal signatures, `KuoSupplyBridge` degrades gracefully without crashing your save or server.
 
 ## Install
 
-### Dedicated Server (Pelican / Linux)
+### Dedicated Server (Pelican / Linux) + Clients
 
-Extract `KuoSupplyBridge-v0.3.1-pelican.zip` into your server's plugins directory:
+Extract `KuoSupplyBridge-v0.4.0-workshop.zip` (or `KuoSupplyBridge-v0.4.0-pelican.zip`) into `mods/KuoSupplyBridge/` on **both the dedicated server** (`/home/container/mods/KuoSupplyBridge/` or your mounted workshop/mods path) **and every player's PC** (`Kenshi/mods/KuoSupplyBridge/`), and add `KuoSupplyBridge.mod` at the end of `mods.cfg`.
 
-```text
-<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/
-```
-
-On Pelican containers this is `/home/container/data/plugins/KuoSupplyBridge/`. No `mods.cfg` entry or client install is required because `"serverOnly": true` excludes it from the client parity hash, and MeitouClient appends `plugins/` after `mods.cfg`.
+> **Upgrading from v0.3.x?** Delete the old server-only copy from `<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/` so it is not loaded twice! Save format v7 reads v1–v6 saves cleanly.
 
 ### Solo / Listen Host / Steam Workshop
 
-Extract `KuoSupplyBridge-v0.3.1-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes an empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms"]` in `meitou.json`) and enable it in the Meitou launcher. On multiplayer servers, joining clients still do not need it installed.
+Extract `KuoSupplyBridge-v0.4.0-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes the empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms", "Fiefdom"]` in `meitou.json`) and enable it in the Meitou launcher.
 
 ### Verify on First Boot
 
 On **dedicated servers**, check `<MEITOU_DATA_DIR>/logs/log.txt` (e.g. `data/logs/log.txt`) after the world ticks for the startup and one-time link summary lines:
 
 ```text
-[cb.kuosupplybridge] initialized (serverOnly=true, apiVersion=11, version=0.3.1)
-[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, multi-clan-career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks (active=True, deep=True) | TWR: linked to WastelandApi v11 (news, notes, forgive, heat, moments, jobs, outlaws) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions) (active=True) | armyPatch=True
+[cb.kuosupplybridge] initialized (serverOnly=false, apiVersion=11, version=0.4.0)
+[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, multi-clan-career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks + labour pricing + item classification (active=True, deep=True, labour=True) | TWR: linked to WastelandApi v11 (...) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions) (active=True) | Fiefdom: linked to Fiefdom (caravan-sales, prisoner-export) | armyPatch=True | slavePatch=True
 ```
 
 > **Note on RCON / Admin Web UI:** MeitouClient's RCON and Admin Web UI do **not** dispatch mod console commands (`AddConsoleCommand`). On dedicated servers, use `data/logs/log.txt` (or the headless `--control-port` console). In **solo / listen-host** games, you can also run these commands in the in-game tilde (`~`) dev console:
@@ -86,15 +88,23 @@ kuobridge test-link
 kuobridge status
 ```
 
-### Dedicated Server Settings (`meitou.user.json`)
+### Server Settings (`Options → Mods` or `meitou.user.json`)
 
-All 47 `KuoSupplyBridge` settings are marked `Server = true` (live-editable via **Settings → Mods** on listen hosts). To pre-seed mod settings on a dedicated server, place them inside `<MEITOU_DATA_DIR>/meitou.user.json` (e.g. `data/meitou.user.json`) under the top-level `"modSettings"` object (not `server-mod-settings.json` / `"serverModSettings"`):
+All 54 `KuoSupplyBridge` settings are marked `Server = true` (live-editable right inside **Options → Mods → KuoSupplyBridge** on clients/hosts). To pre-seed mod settings on a dedicated server, place them inside `<MEITOU_DATA_DIR>/meitou.user.json` under `"modSettings"`:
 
 ```json
 {
   "modSettings": {
     "cb.kuosupplybridge": {
       "Enabled": "true",
+      "RequireActiveParticipation": "true",
+      "MinFoodUnitsForRelief": "5",
+      "BridgeSlaveLabour": "true",
+      "LabourPerSlaveSold": "1.0",
+      "SlavePriceMinMult": "0.5",
+      "SlavePriceMaxMult": "2.0",
+      "MaxSlavesPerCaravanTrip": "4",
+      "SplitMultiClanRewards": "true",
       "ReportToWastelandRemembers": "true",
       "DynamicWarContracts": "true",
       "AwardCareerMerit": "true",

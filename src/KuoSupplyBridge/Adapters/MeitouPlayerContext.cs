@@ -90,8 +90,8 @@ public sealed class MeitouPlayerContext : IPlayerContext
             for (int i = 0; i < factions.Count; i++)
             {
                 var f = factions[i];
-                if (f.Index == factionIndex && f.Exists && !f.Dissolved)
-                    return true;
+                if (f.Index != factionIndex) continue;
+                return f.Exists && !f.Dissolved;
             }
             return world.Player is { Exists: true } p && p.Faction == factionIndex;
         }
@@ -113,17 +113,26 @@ public sealed class MeitouPlayerContext : IPlayerContext
             var factions = world.Players.Factions;
             if (factionIndex >= 0)
             {
+                bool sawFaction = false;
                 for (int i = 0; i < factions.Count; i++)
                 {
                     var f = factions[i];
-                    if (f.Index == factionIndex && f.Exists && !f.Dissolved)
-                    {
-                        long before = f.Money;
-                        long after = Math.Max(0L, before + delta);
-                        f.Money = after;
-                        return after - before;
-                    }
+                    if (f.Index != factionIndex) continue;
+                    sawFaction = true;
+                    if (!f.Exists || f.Dissolved) return 0;
+                    long before = f.Money;
+                    long after = Math.Max(0L, before + delta);
+                    f.Money = after;
+                    return after - before;
                 }
+                if (!sawFaction && world.Player is { Exists: true } pMatch && pMatch.Faction == factionIndex)
+                {
+                    long before = pMatch.Money;
+                    long after = Math.Max(0L, before + delta);
+                    pMatch.Money = after;
+                    return after - before;
+                }
+                return 0;
             }
 
             for (int i = 0; i < factions.Count; i++)

@@ -3,12 +3,12 @@
 
 [hr][/hr]
 
-[h2]What It Does (v0.4.2)[/h2]
+[h2]What It Does (v0.5.0)[/h2]
 [b]KuoSupplyBridge[/b] connects the living world systems in your MeitouClient modpack into one seamless, balanced, server-authoritative loop with zero compile-time dependencies:
 
 [list]
 [*][b]In-game [code]Mark for Sale[/code] cage button (v0.4.0+):[/b] Click any occupied cage you own to toggle [b]Mark for Sale[/b] / [b]Queued for Sale (Cancel)[/b] (MP-synced). Tooltip shows the top 3 paying Slaver NPC towns and their live labour multipliers. Works cleanly on both Fiefdom cages and Open Arms desk cages — unmarked captives, recruits, enslaved workers, and slaves currently out working or on loan are [i]never[/i] sold.
-[*][b]Dynamic slave labour market (v0.4.0):[/b] Hooks NPC Slave Shop sales and purchases directly into Supply Lines [code]Good.Labour[/code] stock (+1.0 sold / -1.0 bought to block buy/resell loops) on a live scarcity curve from [code]Node.Stock[Labour] / Cap[/code] ([b]2.00x[/b] starved → [b]1.00x[/b] balanced → [b]0.60x[/b] flooded).
+[*][b]Dynamic slave labour market (v0.4.0 / v0.5.0):[/b] Hooks both vanilla NPC Slave Shop sales/purchases and [b]Open Arms[/b] Overseer Market Caravan &amp; bulk slaver dialogue ([code]OpenArms.Slavery.SlaveSale.SellTo[/code]) directly into Supply Lines [code]Good.Labour[/code] stock (+1.0 sold / -1.0 bought to block buy/resell loops) on a live scarcity curve from [code]Node.Stock[Labour] / Cap[/code] ([b]2.00x[/b] starved → [b]1.00x[/b] balanced → [b]0.60x[/b] flooded). Dedicated-server Clans-safe (routes adjustments per selling clan, never touching empty Seat 0).
 [*][b]Fiefdom caravan marked-slave export (v0.4.0+):[/b] Outgoing Fiefdom caravans reaching Slaver NPC towns export only captives marked [b]Mark for Sale[/b] (up to 4 per trip) at live labour prices, releasing them cleanly from cages, Open Arms [code]CaptiveLedger[/code]/rebellion plots, and Overseer pen state before paying your clan purse.
 [*][b]Zero-free-money war contracts (v0.4.0):[/b] [i]Siege Relief[/i] & [i]Supply Crisis[/i] require a clan to actually sell food (≥ 5 units, non-buyback, or via Fiefdom food caravan) into the town. [i]Break Assault[/i] & [i]Clear Camp[/i] require actual combat hits or kills nearby.
 [*][b]March mobilization, sieges, ambushes & plunder:[/b] Bills KUO marches, sets Supply Lines [code]Besieged[/code] flags and drains towns hourly, disrupts supplies on ambushes, decays road risk hourly (Dustlife-aware), applies starvation attrition, scales [code]Warfare.Army[/code] caps, and triggers [code]ApplyRaidShock[/code] loot caravans.

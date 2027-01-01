@@ -2,8 +2,8 @@
   <PropertyGroup>
     <AssemblyName>KuoSupplyBridge</AssemblyName>
     <RootNamespace>KuoSupplyBridge</RootNamespace>
-    <Version>0.4.2</Version>
-    <Description>Client + server C# bridge hooking KUO: Standalone, PZA's Supply Lines, The Wasteland Remembers, PZA's Service Record, Open Arms, and Fiefdom (dynamic slave labour market, Mark for Sale cage UI, and active-participation war contracts).</Description>
+    <Version>0.5.0</Version>
+    <Description>Client + server C# bridge hooking KUO: Standalone, PZA's Supply Lines, The Wasteland Remembers, PZA's Service Record, Open Arms, and Fiefdom (dynamic slave labour market incl. Open Arms caravan/bulk sales, Mark for Sale cage UI, and active-participation war contracts).</Description>
   </PropertyGroup>
 
   <Target Name="CheckMeitouDir" BeforeTargets="ResolveAssemblyReferences">

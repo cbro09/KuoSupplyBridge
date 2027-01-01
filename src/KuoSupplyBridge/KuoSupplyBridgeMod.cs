@@ -15,7 +15,7 @@ namespace KuoSupplyBridge;
 public sealed class KuoSupplyBridgeMod : IMod
 {
     public const string Id = "cb.kuosupplybridge";
-    public const string VersionString = "0.4.2";
+    public const string VersionString = "0.5.0";
     static volatile KuoSupplyBridgeSystem? s_current;
 
     public void Initialize(ModContext context)
@@ -31,11 +31,19 @@ public sealed class KuoSupplyBridgeMod : IMod
             nation => s_current?.ArmyMultiplier(nation) ?? 1.0,
             context.Log);
 
-        bool EnsureSlavePatches() => SlaveTradePatches.TryInstall(
-            context.Harmony,
-            (world, captive, slaver, customer) => s_current?.OnNpcSlaveSold(world, captive, slaver, customer),
-            (world, slaver) => s_current?.OnNpcSlaveBought(world, slaver),
-            context.Log);
+        bool EnsureSlavePatches()
+        {
+            bool vanilla = SlaveTradePatches.TryInstall(
+                context.Harmony,
+                (world, captive, slaver, customer) => s_current?.OnNpcSlaveSold(world, captive, slaver, customer),
+                (world, slaver) => s_current?.OnNpcSlaveBought(world, slaver),
+                context.Log);
+            bool openArms = OpenArmsSalePatch.TryInstall(
+                context.Harmony,
+                sale => s_current?.OnOpenArmsSlaveSold(sale),
+                context.Log);
+            return vanilla || openArms;
+        }
 
         context.AddSystem(
             KuoSupplyBridgeSystem.SystemName,
@@ -47,7 +55,7 @@ public sealed class KuoSupplyBridgeMod : IMod
             },
             SystemAnchor.End);
 
-        // Optional Harmony patches (fail closed if KUO is missing or Meitou changes signatures).
+        // Optional Harmony patches (fail closed if KUO / Open Arms are missing or signatures change).
         EnsureArmyPatch();
         EnsureSlavePatches();
 

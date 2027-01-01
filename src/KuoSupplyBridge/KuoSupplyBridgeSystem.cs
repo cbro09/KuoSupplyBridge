@@ -21,6 +21,7 @@ namespace KuoSupplyBridge;
 /// </summary>
 public sealed class KuoSupplyBridgeSystem :
     ITickSystem,
+    IWorldReady,
     IPausedCommandHandler,
     IModSaveData,
     ISnapshotSource,
@@ -246,6 +247,42 @@ public sealed class KuoSupplyBridgeSystem :
 
         var (mult, delta, labour) = _engine.HandleNpcSlaveSale(cfg, nodeId, sellerFaction, basePrice);
         _log($"slave sale at {nodeId}: {captive.Name} base={basePrice}c, labourMult={mult:0.00}x, adj={delta:+#;-#;0}c, +{labour:0.##} labour");
+    }
+
+    internal void OnOpenArmsSlaveSold(OpenArmsSlaveSale sale) =>
+        ApplyOpenArmsSlaveSale(
+            _settings,
+            _engine,
+            _supply,
+            _player,
+            (w, buyer) => ResolveCharacterNodeId(w, buyer),
+            _log,
+            sale);
+
+    internal static void ApplyOpenArmsSlaveSale(
+        BridgeSettings settings,
+        BridgeEngine engine,
+        ISupplySink supply,
+        MeitouPlayerContext player,
+        Func<World, CharacterCold?, string?> resolveNodeId,
+        Action<string> log,
+        OpenArmsSlaveSale sale)
+    {
+        if (sale.World == null || sale.BasePrice <= 0) return;
+
+        player.SetWorld(sale.World);
+        var cfg = BridgeConfigSnapshot.From(settings);
+        if (!cfg.Enabled || !cfg.BridgeSlaveLabour || !supply.IsBound || !supply.IsActive) return;
+
+        string? nodeId = resolveNodeId(sale.World, sale.Buyer);
+        if (string.IsNullOrEmpty(nodeId)) return;
+
+        int sellerFaction = sale.SellerFaction >= 0 ? sale.SellerFaction : sale.World.Player.Faction;
+        if (sellerFaction < 0) return;
+
+        var (mult, delta, labour) = engine.HandleNpcSlaveSale(cfg, nodeId, sellerFaction, sale.BasePrice);
+        string slaveLabel = string.IsNullOrEmpty(sale.SlaveName) ? $"slot#{sale.Slot}" : sale.SlaveName;
+        log($"open-arms slave sale at {nodeId}: {slaveLabel} (faction={sellerFaction}) base={sale.BasePrice}c, labourMult={mult:0.00}x, adj={delta:+#;-#;0}c, +{labour:0.##} labour");
     }
 
     internal void OnNpcSlaveBought(World world, CharacterCold slaver)
@@ -627,6 +664,13 @@ public sealed class KuoSupplyBridgeSystem :
         return new BridgeUiSnapshot(marked, rates);
     }
 
+    public void Ready(World world, bool loaded)
+    {
+        _player.SetWorld(world);
+        _openArms.SetWorld(world);
+        _ensureSlavePatches?.Invoke();
+    }
+
     public void SlowWorld(World world)
     {
         _player.SetWorld(world);
@@ -752,7 +796,8 @@ public sealed class KuoSupplyBridgeSystem :
         $"OpenArms: {_openArms.StatusText} (active={_openArms.IsActive}) | " +
         $"Fiefdom: {_fiefdom.StatusText} | " +
         $"armyPatch={KuoReflectionSource.IsArmyPatchInstalled} | " +
-        $"slavePatch={SlaveTradePatches.IsInstalled}";
+        $"slavePatch={SlaveTradePatches.IsInstalled} | " +
+        $"openArmsSalePatch={OpenArmsSalePatch.IsInstalled}";
 
     public string TestLinkReport()
     {
@@ -772,7 +817,7 @@ public sealed class KuoSupplyBridgeSystem :
     public string StatusReport() =>
         $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText} (deep={_supply.HasDeepWorldHooks}, labour={_supply.HasLabourPricing}) | " +
         $"twr={_wasteland.StatusText} (contracts={_engine.ActiveContracts.Count}) | sr={_serviceRecord.StatusText} | " +
-        $"oa={_openArms.StatusText} | fiefdom={_fiefdom.StatusText} | armyPatch={KuoReflectionSource.IsArmyPatchInstalled} | slavePatch={SlaveTradePatches.IsInstalled}";
+        $"oa={_openArms.StatusText} | fiefdom={_fiefdom.StatusText} | armyPatch={KuoReflectionSource.IsArmyPatchInstalled} | slavePatch={SlaveTradePatches.IsInstalled} | openArmsSalePatch={OpenArmsSalePatch.IsInstalled}";
 
     public void Write(Stream stream) => _engine.Write(stream);
     public void Read(Stream stream) => _engine.Read(stream);

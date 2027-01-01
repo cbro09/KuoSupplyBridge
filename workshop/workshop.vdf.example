@@ -7,5 +7,5 @@
 	"visibility"	"0"
 	"title"		"KuoSupplyBridge (KUO: Standalone <-> PZA Supply Lines) [MeitouClient]"
 	"description"	"Client + server MeitouClient C# bridge connecting KUO: Standalone, PZA's Supply Lines, TWR, Service Record, Open Arms, and Fiefdom. Built on MeitouClient v0.61.0 (API 11). GPL-3.0-or-later."
-	"changenote"	"v0.4.2: MeitouClient v0.61.0 compatibility + unified Fiefdom/Open Arms Mark-for-Sale cage export (desk cage fallback scan, out/on-loan guard, CaptiveLedger/Rebellion/OverseerBoard cleanup)."
+	"changenote"	"v0.5.0: Hooks Open Arms Overseer Market Caravan & bulk slaver dialogue (OpenArms.Slavery.SlaveSale.SellTo) into Supply Lines Good.Labour stock & scarcity pricing (Clans-safe, anti-double-count guarded). Built on MeitouClient v0.61.0."
 }

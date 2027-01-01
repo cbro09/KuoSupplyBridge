@@ -67,6 +67,8 @@ public static class SlaveTradePatches
 
             _salePriceMethod = ct.GetMethod("SalePrice", AnyStatic, [typeof(CharacterCold), typeof(int)]);
 
+            bool newlyInstalled = false;
+
             if (!_sellInstalled)
             {
                 var sell = ct.GetMethod("Sell", AnyInstance, [typeof(World), typeof(CharacterCold), typeof(CharacterCold), typeof(CharacterId)]);
@@ -75,6 +77,7 @@ public static class SlaveTradePatches
                     var post = typeof(SlaveTradePatches).GetMethod(nameof(SellPostfix), BindingFlags.NonPublic | BindingFlags.Static)!;
                     harmony.Patch(sell, postfix: new HarmonyMethod(post));
                     _sellInstalled = true;
+                    newlyInstalled = true;
                 }
                 else
                 {
@@ -92,6 +95,7 @@ public static class SlaveTradePatches
                     var fin = typeof(SlaveTradePatches).GetMethod(nameof(DonateRecruitFinalizer), BindingFlags.NonPublic | BindingFlags.Static)!;
                     harmony.Patch(donate, prefix: new HarmonyMethod(pre), finalizer: new HarmonyMethod(fin));
                     _donateGuardInstalled = true;
+                    newlyInstalled = true;
                 }
                 else
                 {
@@ -107,6 +111,7 @@ public static class SlaveTradePatches
                     var post = typeof(SlaveTradePatches).GetMethod(nameof(BuyFreePostfix), BindingFlags.NonPublic | BindingFlags.Static)!;
                     harmony.Patch(buy, postfix: new HarmonyMethod(post));
                     _buyInstalled = true;
+                    newlyInstalled = true;
                 }
                 else
                 {
@@ -114,7 +119,7 @@ public static class SlaveTradePatches
                 }
             }
 
-            if (_sellInstalled || _buyInstalled)
+            if (newlyInstalled)
                 log($"slave-trade patches active (sell={_sellInstalled}, buy={_buyInstalled}, donateGuard={_donateGuardInstalled})");
 
             return _sellInstalled && _buyInstalled;
@@ -136,9 +141,9 @@ public static class SlaveTradePatches
 
     internal static bool IsInDonateRecruit => _donateRecruitDepth > 0;
 
-    static void SellPostfix(World world, CharacterCold c, CharacterCold slaver, CharacterId customer)
+    internal static void SellPostfix(World world, CharacterCold c, CharacterCold slaver, CharacterId customer)
     {
-        if (_donateRecruitDepth > 0) return;
+        if (_donateRecruitDepth > 0 || OpenArmsSalePatch.IsInSellTo) return;
         try
         {
             _onSold?.Invoke(world, c, slaver, customer);

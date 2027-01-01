@@ -24,6 +24,11 @@ public sealed class WastelandReflectionSink : IWastelandSink
     MethodInfo? _forgiveMethod;
     MethodInfo? _postJobMethod;
     MethodInfo? _closeJobMethod;
+    MethodInfo? _addHeatMethod;
+    MethodInfo? _momentMethod;
+    MethodInfo? _outlawsMethod;
+    MethodInfo? _strikeAnswerMethod;
+    MethodInfo? _hideoutStruckMethod;
 
     bool _triedBind;
     bool _bound;
@@ -88,6 +93,12 @@ public sealed class WastelandReflectionSink : IWastelandSink
             _postJobMethod = _apiType.GetMethod("PostJob", AnyStatic,
                 [typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(string)]);
             _closeJobMethod = _apiType.GetMethod("CloseJob", AnyStatic, [typeof(string), typeof(string)]);
+            _addHeatMethod = _apiType.GetMethod("AddHeat", AnyStatic, [typeof(string), typeof(double), typeof(string)]);
+            _momentMethod = _apiType.GetMethod("Moment", AnyStatic, [typeof(string), typeof(string), typeof(int)]);
+            _outlawsMethod = _apiType.GetMethod("Outlaws", AnyStatic, Type.EmptyTypes);
+            _strikeAnswerMethod = _apiType.GetMethod("StrikeAnswer", AnyStatic, [typeof(string)]);
+            _hideoutStruckMethod = _apiType.GetMethod("HideoutStruck", AnyStatic,
+                [typeof(string), typeof(string), typeof(bool), typeof(string)]);
 
             if (_readyProp == null)
             {
@@ -102,7 +113,10 @@ public sealed class WastelandReflectionSink : IWastelandSink
             if (_reportAtNodeMethod != null || _reportMethod != null) caps.Add("news");
             if (_noteMethod != null) caps.Add("notes");
             if (_forgiveMethod != null) caps.Add("forgive");
+            if (_addHeatMethod != null) caps.Add("heat");
+            if (_momentMethod != null) caps.Add("moments");
             if (_postJobMethod != null && _closeJobMethod != null) caps.Add("jobs");
+            if (_outlawsMethod != null) caps.Add("outlaws");
 
             _bound = true;
             _status = caps.Count > 0
@@ -195,4 +209,113 @@ public sealed class WastelandReflectionSink : IWastelandSink
             return false;
         }
     }
+
+    public bool AddHeat(string townName, double amount, string reason)
+    {
+        if (!_bound || _addHeatMethod == null || string.IsNullOrWhiteSpace(townName) || !(amount > 0) || !double.IsFinite(amount))
+            return false;
+        try
+        {
+            return _addHeatMethod.Invoke(null, [townName, Math.Clamp(amount, 0, 40), reason ?? ""]) is true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public bool Moment(string caption, string place, int weight)
+    {
+        if (!_bound || _momentMethod == null || string.IsNullOrWhiteSpace(caption)) return false;
+        try
+        {
+            return _momentMethod.Invoke(null, [caption, place ?? "", Math.Clamp(weight, 0, 100)]) is true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public IReadOnlyList<OutlawCampSnapshot> GetOutlaws()
+    {
+        var list = new List<OutlawCampSnapshot>();
+        if (!_bound || _outlawsMethod == null) return list;
+        try
+        {
+            if (_outlawsMethod.Invoke(null, null) is not System.Collections.IEnumerable rows) return list;
+            foreach (var row in rows)
+            {
+                if (row is not IReadOnlyDictionary<string, object> d) continue;
+                string name = GetStr(d, "Name");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                list.Add(new OutlawCampSnapshot(
+                    Name: name,
+                    Faction: GetStr(d, "Faction"),
+                    Status: GetStr(d, "Status"),
+                    Mood: GetStr(d, "Mood"),
+                    Bounty: GetDbl(d, "Bounty"),
+                    HasCamp: GetBool(d, "HasCamp"),
+                    CampX: GetFlt(d, "CampX"),
+                    CampZ: GetFlt(d, "CampZ"),
+                    Known: GetBool(d, "Known")));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return list;
+        }
+        return list;
+    }
+
+    public string StrikeAnswer(string outlawName)
+    {
+        if (!_bound || _strikeAnswerMethod == null || string.IsNullOrWhiteSpace(outlawName)) return "";
+        try
+        {
+            return _strikeAnswerMethod.Invoke(null, [outlawName]) as string ?? "";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return "";
+        }
+    }
+
+    public bool HideoutStruck(string outlawName, string by, bool bloodied, string source)
+    {
+        if (!_bound || _hideoutStruckMethod == null || string.IsNullOrWhiteSpace(outlawName)) return false;
+        try
+        {
+            return _hideoutStruckMethod.Invoke(null, [outlawName, by ?? "", bloodied, source ?? ""]) is true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    static string GetStr(IReadOnlyDictionary<string, object> d, string k) =>
+        d.TryGetValue(k, out var v) ? v?.ToString() ?? "" : "";
+
+    static bool GetBool(IReadOnlyDictionary<string, object> d, string k) =>
+        d.TryGetValue(k, out var v) && v is true;
+
+    static double GetDbl(IReadOnlyDictionary<string, object> d, string k) =>
+        d.TryGetValue(k, out var v) ? v switch
+        {
+            double dd when double.IsFinite(dd) => dd,
+            float ff when float.IsFinite(ff) => ff,
+            int ii => ii,
+            long ll => ll,
+            _ => 0,
+        } : 0;
+
+    static float GetFlt(IReadOnlyDictionary<string, object> d, string k) =>
+        d.TryGetValue(k, out var v) ? v switch
+        {
+            float ff when float.IsFinite(ff) => ff,
+            double dd when double.IsFinite(dd) => (float)dd,
+            int ii => ii,
+            _ => 0f,
+        } : 0f;
 }

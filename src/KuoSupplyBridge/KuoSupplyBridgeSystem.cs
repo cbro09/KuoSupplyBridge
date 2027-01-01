@@ -19,6 +19,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
     readonly KuoReflectionSource _kuo;
     readonly WastelandReflectionSink _wasteland;
     readonly MeitouPlayerContext _player;
+    readonly ServiceRecordReflectionSource _serviceRecord;
+    readonly OpenArmsReflectionSource _openArms;
     readonly BridgeEngine _engine;
     readonly Func<bool>? _ensureArmyPatch;
 
@@ -32,6 +34,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
     public KuoReflectionSource Kuo => _kuo;
     public SupplyLinesReflectionSink Supply => _supply;
     public WastelandReflectionSink Wasteland => _wasteland;
+    public ServiceRecordReflectionSource ServiceRecord => _serviceRecord;
+    public OpenArmsReflectionSource OpenArms => _openArms;
 
     public KuoSupplyBridgeSystem(
         PopulationData? population,
@@ -45,13 +49,16 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _supply = new SupplyLinesReflectionSink(log);
         _kuo = new KuoReflectionSource(population, _supply.FindNodeByName, log);
         _wasteland = new WastelandReflectionSink(log);
-        _player = new MeitouPlayerContext();
-        _engine = new BridgeEngine(_kuo, _supply, log, _wasteland, _player);
+        _player = new MeitouPlayerContext(population);
+        _serviceRecord = new ServiceRecordReflectionSource(log);
+        _openArms = new OpenArmsReflectionSource(log);
+        _engine = new BridgeEngine(_kuo, _supply, log, _wasteland, _player, _serviceRecord, _openArms);
     }
 
     public void SlowWorld(World world)
     {
         _player.SetWorld(world);
+        _openArms.SetWorld(world);
         if (!_settings.Enabled) return;
 
         double hours = world.GameHours;
@@ -68,6 +75,10 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
             _kuo.TryBind();
             _wasteland.RetryBind();
             _wasteland.TryBind();
+            _serviceRecord.RetryBind();
+            _serviceRecord.TryBind();
+            _openArms.RetryBind();
+            _openArms.TryBind();
             TryEnsureLateArmyPatch();
             _engine.StepHour(BridgeConfigSnapshot.From(_settings), 1, currentDay);
             LogBindSummaryIfReady(isFirstTick: true);
@@ -85,6 +96,10 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _kuo.TryBind();
         _wasteland.RetryBind();
         _wasteland.TryBind();
+        _serviceRecord.RetryBind();
+        _serviceRecord.TryBind();
+        _openArms.RetryBind();
+        _openArms.TryBind();
         TryEnsureLateArmyPatch();
         _engine.StepHour(BridgeConfigSnapshot.From(_settings), elapsed, currentDay);
         LogBindSummaryIfReady(isFirstTick: false);
@@ -124,6 +139,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         $"KUO: {_kuo.StatusText} (active={_kuo.IsActive}) | " +
         $"SupplyLines: {_supply.StatusText} (active={_supply.IsActive}, deep={_supply.HasDeepWorldHooks}) | " +
         $"TWR: {_wasteland.StatusText} (active={_wasteland.IsActive}, contracts={_engine.ActiveContracts.Count}) | " +
+        $"SR: {_serviceRecord.StatusText} (active={_serviceRecord.IsActive}) | " +
+        $"OpenArms: {_openArms.StatusText} (active={_openArms.IsActive}) | " +
         $"armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
 
     public string TestLinkReport()
@@ -134,6 +151,10 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
         _supply.TryBind();
         _wasteland.RetryBind();
         _wasteland.TryBind();
+        _serviceRecord.RetryBind();
+        _serviceRecord.TryBind();
+        _openArms.RetryBind();
+        _openArms.TryBind();
         if (!KuoReflectionSource.IsArmyPatchInstalled && _kuo.IsBound)
         {
             _triedLateArmyPatch = false;
@@ -147,7 +168,8 @@ public sealed class KuoSupplyBridgeSystem : ITickSystem, IModSaveData
 
     public string StatusReport() =>
         $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText} (deep={_supply.HasDeepWorldHooks}) | " +
-        $"twr={_wasteland.StatusText} (contracts={_engine.ActiveContracts.Count}) | armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
+        $"twr={_wasteland.StatusText} (contracts={_engine.ActiveContracts.Count}) | sr={_serviceRecord.StatusText} | " +
+        $"oa={_openArms.StatusText} | armyPatch={KuoReflectionSource.IsArmyPatchInstalled}";
 
     public void Write(Stream stream) => _engine.Write(stream);
     public void Read(Stream stream) => _engine.Read(stream);

@@ -1,31 +1,24 @@
 [h1]KuoSupplyBridge[/h1]
-[i]Server-only C# bridge hooking [b]KUO: Standalone[/b] wars & sieges into [b]PZA's Supply Lines[/b] EconomyApi and [b]The Wasteland Remembers[/b].[/i]
+[i]Server-only C# bridge hooking [b]KUO: Standalone[/b], [b]PZA's Supply Lines[/b], [b]The Wasteland Remembers[/b], [b]PZA's Service Record[/b], and [b]Open Arms[/b].[/i]
 
 [hr][/hr]
 
 [h2]What It Does[/h2]
-Without a bridge, KUO: Standalone and PZA's Supply Lines run cleanly side by side, but KUO's marches, sieges, raids, and exhaustion happen invisibly to the Supply Lines economy. [b]KuoSupplyBridge[/b] links them cleanly — and feeds live wars & dynamic contracts straight into The Wasteland Remembers — with zero compile-time dependencies:
+[b]KuoSupplyBridge[/b] connects the living world systems in your MeitouClient modpack into one seamless, balanced, server-authoritative loop with zero compile-time dependencies:
 
 [list]
 [*][b]March & raid mobilization:[/b] Deducts staging town treasury cats, food, and arms when KUO launches an assault or raid.
 [*][b]Active siege pressure:[/b] Sets Supply Lines' native [code]Besieged[/code] flag and drains food, arms, and medkits hourly while an army sits at a town's walls (safely tracks overlapping sieges).
-[*][b]Off-screen caravan ambushes:[/b] Hooks KUO's [code]Warfare.Ambushes[/code] and town [code]pressure[/code] to bump road hazard and drain food/arms from pressured towns so off-screen ambush campaigns feed straight into shortages, army scaling, and war exhaustion.
-[*][b]Hourly road-risk decay:[/b] Decays [code]HostileBandsNear[/code] by 1/hour before active sieges re-bump hazard so frontier roads recover after wars end (automatically skipped if Dustlife is loaded).
-[*][b]Raid & conquest plunder:[/b] Calls Supply Lines' [code]ApplyRaidShock[/code] on winning raids and town conquests, spawning real road loot caravans back toward the raiders' nearest town.
-[*][b]Starvation → war exhaustion:[/b] Applies daily KUO attrition ([code]Warfare.AddLoss[/code]) to warring nations whose average Supply Lines [code]Fed[/code] drops below threshold (toggleable).
-[*][b]Supply-health army scaling:[/b] Optional Harmony postfix on [code]Warfare.Army[/code] clamping levy caps between [code]0.50x[/code] and [code]1.15x[/code] from a nation's food and prosperity health.
-[*][b]The Wasteland Remembers live war news:[/b] Reports [code]caravan-lost[/code], [code]raid-sent[/code], [code]siege-began[/code], [code]town-fell[/code], [code]siege-broken[/code], and [code]war-contract[/code] via [code]WastelandApi.ReportAtNode[/code] for automatic bar gossip and Atlas news.
-[*][b]Dynamic Wartime Contracts (TWR Jobs tab):[/b] Posts up to 5 live reactive contracts ([i]Siege Relief[/i], [i]Break Assault[/i], [i]Supply Crisis[/i]) straight into TWR's synced multiplayer [b]Jobs[/b] tab ([b]U[/b] key) — with anti-AFK proximity/Fiefdom verification, automatic Cats payouts, faction heat pardon, and Squad History notes. Zero client install required!
-[*][b]Supply Ledger integration:[/b] Publishes [code]kuo_march[/code], [code]kuo_raid[/code], [code]kuo_ambush[/code], [code]kuo_siege_drain[/code], [code]kuo_raid_plunder[/code], [code]kuo_town_taken[/code], [code]kuo_famine_attrition[/code], and [code]kuo_contract_done[/code] into [b]Shift+U[/b].
-[/list]
-
-[h2]How It Plays (Example Scenario)[/h2]
-Say you and your friends build a [b]Fiefdom[/b] outpost in the Border Zone with farms, smithies, and a few caravan traders.
-[list]
-[*][b]The Spark:[/b] [b]KUO: Standalone[/b] sends a Holy Nation army from [b]Stack[/b] to besiege [b]Squin[/b]. KuoSupplyBridge bills Stack's Supply Lines treasury, food, and arms, marks the border roads dangerous, and logs [code]kuo_march[/code] in [b]Shift+U[/b].
-[*][b]The Siege & Contracts:[/b] When the paladins reach Squin's gates, Squin flips to [code]Besieged[/code] and loses food, arms, and medkits every hour — [b]The Wasteland Remembers[/b] starts turning the siege into bar talk and posts [b]Siege Relief: Squin[/b] and [b]Break Assault: Squin[/b] straight into your synced [b]U → Jobs[/b] tab.
-[*][b]Profit, Defend, or Sabotage:[/b] Send your [b]Fiefdom traders[/b] into Squin to sell into war-shortage prices (up to [b]2.20x[/b]) for an automatic [b]3,000c + pardon[/b] payout, ride in to help break the assault for [b]4,500c + pardon[/b] (no free AFK payouts if nobody helps), OR ambush Holy Nation food caravans (and let KUO's off-screen ambushes bleed frontier towns too) so Stack starves, shrinking KUO's next Holy Nation army toward [b]0.50x[/b] and ticking daily starvation war exhaustion.
-[*][b]The Aftermath Heist:[/b] When a KUO raid sacks a town, Supply Lines spawns a real loot caravan carrying half the plunder back toward the raiders' nearest town on the World Map ([b]M[/b]). Once the fighting stops, road danger decays back to normal hour by hour.
+[*][b]Off-screen caravan ambushes:[/b] Hooks KUO's [code]Warfare.Ambushes[/code] and town [code]pressure[/code] to bump road hazard and drain food/arms from pressured towns.
+[*][b]Hourly road-risk decay:[/b] Decays [code]HostileBandsNear[/code] by 1/hour so frontier roads recover after wars end (auto-skipped if Dustlife is loaded).
+[*][b]Raid & conquest plunder:[/b] Calls Supply Lines' [code]ApplyRaidShock[/code] on winning raids and town conquests, spawning real road loot caravans home.
+[*][b]Starvation → war exhaustion & army scaling:[/b] Applies daily KUO attrition ([code]Warfare.AddLoss[/code]) to starving warring nations and scales [code]Warfare.Army[/code] caps between [code]0.50x[/code] and [code]1.15x[/code].
+[*][b]The Wasteland Remembers news & Jobs contracts:[/b] Publishes wars, sieges, ambushes, conquests, diplomacy, and leader falls to TWR, and posts up to 5 synced contracts ([i]Siege Relief[/i], [i]Break Assault[/i], [i]Supply Crisis[/i], [i]Clear Camp[/i]) into [b]U → Jobs[/b] with anti-AFK proximity/Fiefdom verification, Cats payouts, heat pardon, and Squad History notes.
+[*][b]KUO Career Merit & balanced enemy blowback:[/b] Player-involved contracts earn capped KUO Career Merit ([i]Break Assault[/i] +15, [i]Supply/Outlaw[/i] +8, daily cap 24) and draw tiered retaliation from the attacker (+10 heat / -5 relation for combat; +5 heat / -2 relation for supply runs).
+[*][b]Outlaw Camps ↔ Supply Lines + NPC strikes:[/b] Active TWR outlaw camps choke nearby trade roads and post [i]Clear Camp[/i] jobs. Both players and healthy town garrisons / KUO patrols (respecting TWR cooldowns) can strike camps to reopen roads.
+[*][b]Diplomacy & peace cleanup:[/b] Truces lower border road risk and auto-close stale wartime contracts between the two nations.
+[*][b]Service Record & Open Arms hooks:[/b] Major battle wins become TWR Moments + road relief + light KUO attrition; Open Arms slave work hours generate Supply Lines [code]labour[/code] stock and rebellions log to Squad History.
+[*][b]Supply Ledger integration:[/b] Publishes [code]kuo_march[/code], [code]kuo_raid[/code], [code]kuo_ambush[/code], [code]kuo_siege_drain[/code], [code]kuo_raid_plunder[/code], [code]kuo_town_taken[/code], [code]kuo_famine_attrition[/code], [code]kuo_contract_done[/code], [code]kuo_outlaw_cleared[/code], [code]kuo_npc_cleared_camp[/code], and [code]kuo_road_cleared[/code] into [b]Shift+U[/b].
 [/list]
 
 [h2]Mods It Works With & Compatibility[/h2]
@@ -33,17 +26,18 @@ Say you and your friends build a [b]Fiefdom[/b] outpost in the Border Zone with 
 [*][b]Core — MeitouClient v0.56.0+[/b] (built against [b]v0.59.2[/b], .NET 11, API 11). Does nothing in vanilla Kenshi.
 [*][b]Core — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173]KUO: Standalone[/url][/b] (by BeatTheCount)
 [*][b]Core — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634]PZA's Supply Lines[/url][/b] (by PZA)
-[*][b]Synergy — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260]Fiefdom[/url]:[/b] Supply Lines natively links with Fiefdom, so your outpost traders sell straight into war shortages and town treasuries — and count toward relief contract payouts.
-[*][b]Synergy — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189]The Wasteland Remembers[/url]:[/b] Optional — receives live KUO war news, hosts synced server-driven wartime contracts in the [b]Jobs[/b] tab, forgives faction heat, and logs completions to Squad History.
-[*][b]Broad compatibility:[/b] Zero FCS/record edits, no UI or shader hooks — safe alongside gear/animation packs, UI/shader mods (NUE, Item Markers, TimeLight), LEAF/Sashimono, and QoL mods. Auto-skips road-risk decay if Dustlife is loaded.
-[*][b]Server-only ([code]"serverOnly": true[/code]):[/b] Runs on solo saves, listen hosts, and dedicated servers. On multiplayer servers, connecting clients do [b]not[/b] need to install or update it — it is excluded from the client parity hash.
-[*][b]Graceful degradation:[/b] Zero hard dependencies. If KUO, Supply Lines, or TWR is missing or updates an internal signature, the bridge fails closed without crashing your save.
-[*][b]Save safe:[/b] Uses [code]IModSaveData[/code] (format v4, backward-compatible with v1/v2/v3) so reloads never double-charge mobilization, ambushes, or daily attrition, and active contracts re-post cleanly on load.
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189]The Wasteland Remembers[/url][/b] (news, Jobs contracts, outlaw camps, heat/pardons, Moments)
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3845303993]PZA's Service Record[/url][/b] (major battle wins → TWR Moments, road relief, KUO attrition)
+[*][b]Optional — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3849771364]Open Arms[/url][/b] (slave work hours → Supply Lines [code]labour[/code]; rebellions → Squad History)
+[*][b]Synergy — [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260]Fiefdom[/url]:[/b] Supply Lines natively links with Fiefdom, so your outpost traders sell straight into war shortages, receive labour stock, and count toward relief contract payouts.
+[*][b]Server-only ([code]"serverOnly": true[/code]):[/b] Zero client install or parity impact on multiplayer servers.
+[*][b]Graceful degradation:[/b] Zero hard dependencies. Any missing mod fails closed without crashing your save.
+[*][b]Save safe:[/b] Uses [code]IModSaveData[/code] (format v5, backward-compatible with v1–v4).
 [/list]
 
 [h2]Install[/h2]
 [list]
-[*][b]Solo / Listen Host / Workshop:[/b] Subscribe and enable [b]KuoSupplyBridge[/b] in the Meitou launcher ([code]meitou.json[/code] declares [code]loadAfter[/code] for KUO: Standalone, Supply Lines, and The Wasteland Remembers).
+[*][b]Solo / Listen Host / Workshop:[/b] Subscribe and enable [b]KuoSupplyBridge[/b] in the Meitou launcher ([code]meitou.json[/code] declares [code]loadAfter[/code] for all 5 bridged mods).
 [*][b]Dedicated Server:[/b] Drop [code]KuoSupplyBridge.dll[/code] and [code]meitou.json[/code] into [code]<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/[/code] (e.g. [code]/home/container/data/plugins/KuoSupplyBridge/[/code] on Pelican — no [code]mods.cfg[/code] entry needed).
 [/list]
 

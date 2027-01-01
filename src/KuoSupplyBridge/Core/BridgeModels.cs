@@ -97,6 +97,51 @@ public sealed class BridgeSettings
     [Setting("Contract proximity radius", Server = true, Min = 100, Max = 1500, Step = 50, Hint = "World-unit radius around a contract town counting a player squad as participating (prevents free AFK payouts).")]
     public double ContractProximityRadius { get; set; } = 450.0;
 
+    [Setting("Award KUO Career merit", Server = true, Hint = "Awards KUO: Standalone Career Merit with the defending nation upon completing player-involved wartime contracts.")]
+    public bool AwardCareerMerit { get; set; } = true;
+
+    [Setting("Break assault merit", Server = true, Min = 0, Max = 50, Step = 1, Hint = "KUO Career Merit earned for helping break an enemy siege or raid.")]
+    public int CareerMeritBreakAssault { get; set; } = 15;
+
+    [Setting("Supply/outlaw contract merit", Server = true, Min = 0, Max = 50, Step = 1, Hint = "KUO Career Merit earned for Siege Relief, Supply Crisis, or Clear Outlaw Camp contracts.")]
+    public int CareerMeritSupply { get; set; } = 8;
+
+    [Setting("Daily contract merit cap", Server = true, Min = 0, Max = 100, Step = 2, Hint = "Maximum KUO Career Merit earned from bridge contracts per game day.")]
+    public int CareerMeritDailyCap { get; set; } = 24;
+
+    [Setting("Attacker retaliation", Server = true, Hint = "Applies tiered TWR town heat and faction relation penalties with the attacking faction when you aid their enemy.")]
+    public bool ContractAttackerRetaliation { get; set; } = true;
+
+    [Setting("Break assault enemy heat", Server = true, Min = 0, Max = 30, Step = 1, Hint = "TWR town heat added with the attacking faction after breaking their assault.")]
+    public double BreakAssaultEnemyHeat { get; set; } = 10.0;
+
+    [Setting("Break assault enemy relation", Server = true, Min = -25, Max = 0, Step = 1, Hint = "Faction relation change with the attacking faction after breaking their assault.")]
+    public double BreakAssaultEnemyRelation { get; set; } = -5.0;
+
+    [Setting("Supply run enemy heat", Server = true, Min = 0, Max = 30, Step = 1, Hint = "TWR town heat added with the attacking faction after supplying their target.")]
+    public double SupplyEnemyHeat { get; set; } = 5.0;
+
+    [Setting("Supply run enemy relation", Server = true, Min = -25, Max = 0, Step = 1, Hint = "Faction relation change with the attacking faction after supplying their target.")]
+    public double SupplyEnemyRelation { get; set; } = -2.0;
+
+    [Setting("Outlaw camp supply loop", Server = true, Hint = "Active TWR outlaw camps raise nearby Supply Lines road risk and post Clear Outlaw Camp jobs.")]
+    public bool OutlawCampLoop { get; set; } = true;
+
+    [Setting("NPC outlaw camp strikes", Server = true, Hint = "Well-garrisoned towns or nearby KUO patrols may strike active outlaw camps (respecting TWR cooldowns) to reopen trade roads.")]
+    public bool OutlawNpcStrikes { get; set; } = true;
+
+    [Setting("Outlaw camp reward (cats)", Server = true, Min = 0, Max = 25000, Step = 500, Hint = "Cats paid to the player faction when clearing an outlaw camp contract.")]
+    public int ContractOutlawRewardCats { get; set; } = 2500;
+
+    [Setting("Bridge diplomacy & leader news", Server = true, Hint = "Forwards KUO war declarations, truces (auto-closing stale contracts), and leader deaths/captures into TWR news.")]
+    public bool BridgeDiplomacyAndLeaders { get; set; } = true;
+
+    [Setting("Bridge Service Record battles", Server = true, Hint = "Turns major PZA Service Record battle wins into TWR Moments, road-risk relief, and light KUO attrition.")]
+    public bool BridgeServiceRecord { get; set; } = true;
+
+    [Setting("Bridge Open Arms labour", Server = true, Hint = "Converts Open Arms slave work hours into Supply Lines labour stock and notes rebellions in TWR Squad History.")]
+    public bool BridgeOpenArms { get; set; } = true;
+
     [Setting("Log daily summary", Server = true, Hint = "Writes a concise daily bridge telemetry line to the server log.")]
     public bool DailyLog { get; set; } = true;
 }
@@ -114,6 +159,7 @@ public enum WarContractKind : byte
     SiegeRelief = 0,
     SupplyCrisis = 1,
     BreakAssault = 2,
+    ClearOutlawCamp = 3,
 }
 
 public sealed record WarContract(
@@ -154,6 +200,45 @@ public sealed record AssaultSnapshot(
 public sealed record LedgerEntry(int Day, string TownRecordId, string FromNation, string ToNation, bool IsAssault);
 
 public sealed record TownPressureSnapshot(string TownRecordId, string TownNodeId, int Points, int Day);
+
+public sealed record WarPairSnapshot(string NationA, string NationB);
+
+public sealed record ChronicleNewsSnapshot(int Day, int Hour, byte Kind, string Text, int Site, string SiteNodeId);
+
+public sealed record OutlawCampSnapshot(
+    string Name,
+    string Faction,
+    string Status,
+    string Mood,
+    double Bounty,
+    bool HasCamp,
+    float CampX,
+    float CampZ,
+    bool Known);
+
+public sealed record BattleReportSnapshot(
+    int Number,
+    double StartHours,
+    double EndHours,
+    int Day,
+    string Enemy,
+    string Place,
+    string PlaceOwner,
+    string Outcome,
+    bool Raid,
+    int EnemyCount,
+    int EnemyDown,
+    int OursCount,
+    int OursDown,
+    string Title);
+
+public sealed record OpenArmsSnapshot(
+    double TotalWorkHoursToday,
+    int ActiveOutposts,
+    int HeldCaptives,
+    int RestlessCaptives,
+    int ActiveRebels,
+    long Day);
 
 public sealed record TrackedAssault(
     string Key,
@@ -210,7 +295,22 @@ public sealed record BridgeConfigSnapshot(
     int ContractCrisisRewardCats = 2000,
     int ContractAssaultRewardCats = 4500,
     double ContractHeatPardon = 8.0,
-    double ContractProximityRadius = 450.0)
+    double ContractProximityRadius = 450.0,
+    bool AwardCareerMerit = true,
+    int CareerMeritBreakAssault = 15,
+    int CareerMeritSupply = 8,
+    int CareerMeritDailyCap = 24,
+    bool ContractAttackerRetaliation = true,
+    double BreakAssaultEnemyHeat = 10.0,
+    double BreakAssaultEnemyRelation = -5.0,
+    double SupplyEnemyHeat = 5.0,
+    double SupplyEnemyRelation = -2.0,
+    bool OutlawCampLoop = true,
+    bool OutlawNpcStrikes = true,
+    int ContractOutlawRewardCats = 2500,
+    bool BridgeDiplomacyAndLeaders = true,
+    bool BridgeServiceRecord = true,
+    bool BridgeOpenArms = true)
 {
     public static BridgeConfigSnapshot From(BridgeSettings s) => new(
         s.Enabled,
@@ -242,7 +342,22 @@ public sealed record BridgeConfigSnapshot(
         Math.Clamp(s.ContractCrisisRewardCats, 0, 25000),
         Math.Clamp(s.ContractAssaultRewardCats, 0, 25000),
         Math.Clamp(s.ContractHeatPardon, 0, 25),
-        Math.Clamp(s.ContractProximityRadius, 100, 1500));
+        Math.Clamp(s.ContractProximityRadius, 100, 1500),
+        s.AwardCareerMerit,
+        Math.Clamp(s.CareerMeritBreakAssault, 0, 50),
+        Math.Clamp(s.CareerMeritSupply, 0, 50),
+        Math.Clamp(s.CareerMeritDailyCap, 0, 100),
+        s.ContractAttackerRetaliation,
+        Math.Clamp(s.BreakAssaultEnemyHeat, 0, 30),
+        Math.Clamp(s.BreakAssaultEnemyRelation, -25, 0),
+        Math.Clamp(s.SupplyEnemyHeat, 0, 30),
+        Math.Clamp(s.SupplyEnemyRelation, -25, 0),
+        s.OutlawCampLoop,
+        s.OutlawNpcStrikes,
+        Math.Clamp(s.ContractOutlawRewardCats, 0, 25000),
+        s.BridgeDiplomacyAndLeaders,
+        s.BridgeServiceRecord,
+        s.BridgeOpenArms);
 }
 
 public sealed class BridgeStats
@@ -267,6 +382,15 @@ public sealed class BridgeStats
     public long ContractsCompleted;
     public long ContractsExpired;
     public long ContractCatsPaid;
+    public long CareerMeritAwarded;
+    public long RetaliationsApplied;
+    public long OutlawRoadBumps;
+    public long OutlawNpcStrikes;
+    public long OutlawCampsCleared;
+    public long DiplomacyEvents;
+    public long ServiceRecordBattles;
+    public double OpenArmsLabourUnits;
+    public long OpenArmsRebellions;
     public long Errors;
 }
 
@@ -285,6 +409,10 @@ public interface IKuoSource
     double ApplyNationAttrition(string nationKey, double men);
     int GetAmbushes();
     IReadOnlyList<TownPressureSnapshot> GetTownPressures();
+    IReadOnlyList<WarPairSnapshot> GetActiveWars() => [];
+    IReadOnlyList<ChronicleNewsSnapshot> GetChronicleNews() => [];
+    string? FindNationForFaction(string factionId) => null;
+    int AwardCareerMerit(string nationKey, int delta, string reason) => 0;
 }
 
 public interface ISupplySink
@@ -304,6 +432,8 @@ public interface ISupplySink
     string? FindRaiderHome(string? faction, string targetNodeId);
     void BumpRoadRisk(string nodeId, int targetMin = 1, int cap = 5);
     int DecayRoadRisk(int steps = 1);
+    double AddStock(string nodeId, string good, double amount) => 0;
+    int CalmRoadRisk(string nodeId, int delta = 1) => 0;
 }
 
 public interface IWastelandSink
@@ -318,10 +448,34 @@ public interface IWastelandSink
     bool Forgive(string faction, double amount, string reason);
     bool PostJob(string id, string title, string giver, string place, string objective, string reward, string source);
     bool CloseJob(string id, string source);
+    bool AddHeat(string townName, double amount, string reason) => false;
+    bool Moment(string caption, string place, int weight) => false;
+    IReadOnlyList<OutlawCampSnapshot> GetOutlaws() => [];
+    string StrikeAnswer(string outlawName) => "";
+    bool HideoutStruck(string outlawName, string by, bool bloodied, string source) => false;
 }
 
 public interface IPlayerContext
 {
     bool IsAnyPlayerNear(float x, float z, double radius);
     bool PayCats(long cats);
+    bool AdjustFactionRelation(string factionIdOrName, float delta) => false;
+}
+
+public interface IServiceRecordSource
+{
+    bool IsBound { get; }
+    bool IsActive { get; }
+    string StatusText { get; }
+    bool TryBind();
+    IReadOnlyList<BattleReportSnapshot> GetBattles(double sinceHours);
+}
+
+public interface IOpenArmsSource
+{
+    bool IsBound { get; }
+    bool IsActive { get; }
+    string StatusText { get; }
+    bool TryBind();
+    OpenArmsSnapshot? ReadSnapshot(long currentDay);
 }

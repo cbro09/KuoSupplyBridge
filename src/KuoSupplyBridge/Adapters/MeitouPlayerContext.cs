@@ -1,15 +1,19 @@
 using KuoSupplyBridge.Core;
 using Meitou.Simulation;
+using Meitou.Simulation.Population;
 
 namespace KuoSupplyBridge.Adapters;
 
 /// <summary>
-/// Lightweight adapter giving <see cref="BridgeEngine"/> read-only player proximity checks
-/// and player-faction Cats payout on the active <see cref="World"/>.
+/// Lightweight adapter giving <see cref="BridgeEngine"/> read-only player proximity checks,
+/// player-faction Cats payout, and faction relation adjustments on the active <see cref="World"/>.
 /// </summary>
 public sealed class MeitouPlayerContext : IPlayerContext
 {
+    readonly PopulationData? _population;
     World? _world;
+
+    public MeitouPlayerContext(PopulationData? population = null) => _population = population;
 
     public void SetWorld(World? world) => _world = world;
 
@@ -64,6 +68,27 @@ public sealed class MeitouPlayerContext : IPlayerContext
                 return true;
             }
             return false;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    public bool AdjustFactionRelation(string factionIdOrName, float delta)
+    {
+        if (_world is not { } world || _population?.Relations is not { } rels) return false;
+        if (string.IsNullOrWhiteSpace(factionIdOrName) || !float.IsFinite(delta) || delta == 0f) return false;
+
+        try
+        {
+            int targetIdx = rels.IndexOf(factionIdOrName);
+            if (targetIdx < 0) targetIdx = rels.Find(factionIdOrName);
+            int playerIdx = world.Player.Faction >= 0 ? world.Player.Faction : _population.PlayerFaction;
+            if (targetIdx < 0 || playerIdx < 0 || targetIdx == playerIdx) return false;
+
+            rels.Add(playerIdx, targetIdx, Math.Clamp(delta, -25f, 25f));
+            return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

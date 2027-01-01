@@ -919,6 +919,288 @@ public sealed class BridgeEngineTests
         Assert.True(supply.BesiegedStates["town:squin"]);
     }
 
+    [Fact]
+    public void CareerMeritAndTieredRetaliation_EnforceDailyCapAndDifferentiateTiers()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:stack", "holy_nation", true, false, Fed: 0.90, 0.7, 30, 15, Name: "Stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        var siege = new AssaultSnapshot(
+            "hn", "holy_nation", 51, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 35, Men: 35,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack");
+        kuo.Assaults.Add(siege);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        // Both SiegeRelief and BreakAssault exist on Squin; complete both on day 2
+        // BreakAssault = 15 merit (+10 heat / -5 rel), SiegeRelief = 8 merit (+5 heat / -2 rel) -> total 23 <= 24 cap
+        kuo.Assaults.Clear();
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.80 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Equal(23, engine.Stats.CareerMeritAwarded);
+        Assert.Equal(23, engine.MeritAwardedToday);
+        Assert.Contains(twr.AddedHeat, h => h.Town == "Stack" && Math.Abs(h.Amount - 10.0) < 0.001);
+        Assert.Contains(twr.AddedHeat, h => h.Town == "Stack" && Math.Abs(h.Amount - 5.0) < 0.001);
+        Assert.Contains(player.RelationDeltas, r => r.Faction == "holy_nation" && Math.Abs(r.Delta - (-5f)) < 0.001);
+        Assert.Contains(player.RelationDeltas, r => r.Faction == "holy_nation" && Math.Abs(r.Delta - (-2f)) < 0.001);
+
+        // Spawn another SupplyCrisis same day 2 -> daily cap clamps grant from 8 to 1 (24 - 23 = 1)
+        kuo.WarringNations.Add("shek");
+        kuo.ActiveWars.Add(new WarPairSnapshot("shek", "hn"));
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.30 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        supply.Nodes[0] = supply.Nodes[0] with { Fed = 0.70 };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Equal(24, engine.Stats.CareerMeritAwarded);
+        Assert.Equal(24, engine.MeritAwardedToday);
+    }
+
+    [Fact]
+    public void OutlawCampLoop_BumpsRoadRisk_PostsJob_AndPaysWithoutRetaliation()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.8, 30, 8, Name: "Squin", X: 100, Z: 100));
+        twr.Outlaws.Add(new OutlawCampSnapshot("Dust King", "dust_bandits", "alive", "raiding", 35000, HasCamp: true, CampX: 300, CampZ: 200, Known: true));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.True(supply.RoadRiskByNode["town:squin"] >= 1);
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.outlaw.Dust King"));
+        Assert.Contains(twr.Jobs, j => j.Id == "kuo.outlaw.Dust King" && j.Title == "Clear Camp: Dust King");
+
+        // Player clears camp -> pays 2500c + pardon + merit, calms road risk, NO enemy retaliation
+        twr.Outlaws[0] = twr.Outlaws[0] with { Status = "dead", HasCamp = false };
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.DoesNotContain("kuo.outlaw.Dust King", engine.ActiveContracts.Keys);
+        Assert.Equal(2500, player.PaidCats);
+        Assert.Equal(1, engine.Stats.OutlawCampsCleared);
+        Assert.Equal(8, engine.Stats.CareerMeritAwarded);
+        Assert.Empty(twr.AddedHeat);
+        Assert.Empty(player.RelationDeltas);
+        Assert.Contains(supply.Events, e => e.Key == "kuo_outlaw_cleared" && e.Node == "town:squin");
+    }
+
+    [Fact]
+    public void OutlawCampNpcStrike_CallsHideoutStruck_AndClosesJobSilently()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var player = new FakePlayerContext { IsNear = true };
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, player: player);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.8, 30, 16, Name: "Squin", X: 100, Z: 100));
+        twr.Outlaws.Add(new OutlawCampSnapshot("Black Dragon", "black_dragons", "alive", "raiding", 15000, HasCamp: true, CampX: 250, CampZ: 150, Known: true));
+        twr.StrikeAnswers["Black Dragon"] = "no";
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // Day 2: StrikeAnswer=no -> no NPC strike, player job gets posted
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.True(engine.ActiveContracts.ContainsKey("kuo.outlaw.Black Dragon"));
+        Assert.Equal(0, engine.Stats.OutlawNpcStrikes);
+
+        // Day 3: StrikeAnswer=yes -> garrison strikes, calms road risk, closes job silently (0 cats)
+        twr.StrikeAnswers["Black Dragon"] = "yes";
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.Contains(twr.StruckHideouts, s => s.Name == "Black Dragon" && s.By == "Squin garrison" && s.Bloodied);
+        Assert.DoesNotContain("kuo.outlaw.Black Dragon", engine.ActiveContracts.Keys);
+        Assert.Contains("kuo.outlaw.Black Dragon", twr.ClosedJobs);
+        Assert.Equal(0, player.PaidCats);
+        Assert.Equal(1, engine.Stats.OutlawNpcStrikes);
+        Assert.Equal(1, engine.Stats.OutlawCampsCleared);
+    }
+
+    [Fact]
+    public void DiplomacyAndLeaders_ForwardsNewsAndCancelsStaleContractsOnPeace()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr);
+
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        kuo.NationFactions["shek"] = ["shek_kingdom"];
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.40, 0.5, 30, 15, Name: "Squin"));
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:stack", "holy_nation", true, false, Fed: 0.80, 0.7, 30, 15, Name: "Stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // War breaks out + leader dies + active siege spawns contract
+        kuo.ActiveWars.Add(new WarPairSnapshot("hn", "shek"));
+        kuo.ChronicleNews.Add(new ChronicleNewsSnapshot(2, 5, Kind: 1, Text: "High Inquisitor Seta was slain.", Site: 0, SiteNodeId: "town:stack"));
+        kuo.Assaults.Add(new AssaultSnapshot(
+            "hn", "holy_nation", 71, "town_squin", "town:squin", "shek",
+            StartDay: 2, StartHours: 25, AtTarget: 26,
+            Kind: BridgeOpKind.Siege, Forces: 30, Men: 30,
+            StagingRecordId: "town_stack", StagingNodeId: "town:stack"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Contains(twr.Reports, r => r.Kind == "war-declared" && r.Weight == 95);
+        Assert.Contains(twr.Reports, r => r.Kind == "warlord-fell" && r.Text.Contains("Seta"));
+        Assert.NotEmpty(engine.ActiveContracts);
+
+        // Peace/truce signed -> truce headline + auto-closes stale war contracts between hn and shek
+        kuo.ActiveWars.Clear();
+        kuo.Assaults.Clear();
+        engine.StepHour(DefaultCfg(), 1, currentDay: 3);
+
+        Assert.Contains(twr.Reports, r => r.Kind == "truce-signed" && r.Weight == 85);
+        Assert.Empty(engine.ActiveContracts);
+        Assert.True(engine.Stats.ContractsExpired >= 1);
+    }
+
+    [Fact]
+    public void ServiceRecordBattles_ReportsMajorWins_CalmsRoads_AppliesAttrition_IgnoresDefeats()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var sr = new FakeServiceRecordSource();
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, serviceRecord: sr);
+
+        kuo.NationFactions["hn"] = ["holy_nation"];
+        kuo.WarringNations.Add("hn");
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", true, false, Fed: 0.90, 0.8, 30, 15, Name: "Squin"));
+        supply.RoadRiskByNode["town:squin"] = 3;
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // Major win (12 downed) + defeat (overrun)
+        sr.Battles.Add(new BattleReportSnapshot(1, 25, 26, 2, "holy_nation", "Squin", "shek_kingdom", "hard-win", false, 15, 12, 8, 2, "Defense of Squin"));
+        sr.Battles.Add(new BattleReportSnapshot(2, 27, 28, 2, "holy_nation", "Squin", "shek_kingdom", "overrun", false, 20, 10, 8, 8, "Rout at Squin"));
+        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+
+        Assert.Single(twr.Moments);
+        Assert.Equal("Defense of Squin", twr.Moments[0].Caption);
+        Assert.Equal(1, supply.RoadRiskByNode["town:squin"]); // 3 - 1 hourly decay - 1 battle calm = 1
+        Assert.Contains(supply.Events, e => e.Key == "kuo_road_cleared" && e.Node == "town:squin");
+        Assert.Single(kuo.AttritionCalls);
+        Assert.Equal(3.0, kuo.AttritionCalls[0].Men, 2); // 12 * 0.25 = 3.0
+        Assert.Equal(1, engine.Stats.ServiceRecordBattles);
+    }
+
+    [Fact]
+    public void OpenArms_AddsLabourStockFromWorkHours_AndNotesRebellions()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var twr = new FakeWastelandSink();
+        var oa = new FakeOpenArmsSource();
+        var engine = new BridgeEngine(kuo, supply, wasteland: twr, openArms: oa);
+
+        supply.Nodes.Add(new SupplyNodeSnapshot("town:outpost", "player", true, true, Fed: 0.90, 0.8, 12, 6, Name: "Outpost", CountedFrom: "fiefdom"));
+        oa.Snapshot = new OpenArmsSnapshot(TotalWorkHoursToday: 2.0, ActiveOutposts: 1, HeldCaptives: 4, RestlessCaptives: 1, ActiveRebels: 0, Day: 1);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        // +18 work hours -> 2 labour units (remainder 2h) + 3 rebels rising -> note
+        oa.Snapshot = new OpenArmsSnapshot(TotalWorkHoursToday: 20.0, ActiveOutposts: 1, HeldCaptives: 4, RestlessCaptives: 3, ActiveRebels: 3, Day: 1);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        Assert.Contains(supply.StockAdded, s => s.Node == "town:outpost" && s.Good == "labour" && Math.Abs(s.Amount - 2.0) < 0.001);
+        Assert.Equal(2.0, engine.Stats.OpenArmsLabourUnits, 2);
+        Assert.Contains(twr.Notes, n => n.Contains("rebellion", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1, engine.Stats.OpenArmsRebellions);
+    }
+
+    [Fact]
+    public void SaveLoadV5_RoundTripsNewState_ReadsV4_AndFailsClosedOnSrOaErrors()
+    {
+        var kuo = new FakeKuoSource();
+        var supply = new FakeSupplySink();
+        var sr = new FakeServiceRecordSource();
+        var oa = new FakeOpenArmsSource();
+        var engine = new BridgeEngine(kuo, supply, serviceRecord: sr, openArms: oa);
+
+        kuo.ActiveWars.Add(new WarPairSnapshot("hn", "shek"));
+        kuo.ChronicleNews.Add(new ChronicleNewsSnapshot(1, 2, 1, "Leader fell", 0, "town:stack"));
+        sr.Battles.Add(new BattleReportSnapshot(7, 10, 11, 1, "bandits", "Squin", "shek_kingdom", "broken", false, 10, 10, 5, 0, "Win"));
+        oa.Snapshot = new OpenArmsSnapshot(12.0, 1, 2, 0, 0, 1);
+        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+
+        using var msV5 = new MemoryStream();
+        engine.Write(msV5);
+        msV5.Position = 0;
+
+        var reloaded = new BridgeEngine(kuo, supply, serviceRecord: sr, openArms: oa);
+        reloaded.Read(msV5);
+        Assert.Equal(1, reloaded.ChronicleCursor);
+        Assert.Contains("hn|shek", reloaded.KnownActiveWars);
+        Assert.Equal(7, reloaded.LastBattleNumber);
+
+        // Legacy v4 payload loads cleanly with default v5 values
+        using var msV4 = new MemoryStream();
+        using (var w = new BinaryWriter(msV4, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(4); // v4
+            w.Write(2); // ledgerCursor
+            w.Write(1); // lastRaidsWon
+            w.Write(0); // trackedCount
+            w.Write(0); // siegeCount
+            w.Write(3); // lastAttritionDay
+            w.Write(4); // lastAmbushes
+            w.Write(0); // pressureCount
+            w.Write(0); // contractCount
+        }
+        msV4.Position = 0;
+
+        var fromV4 = new BridgeEngine(kuo, supply, serviceRecord: sr, openArms: oa);
+        fromV4.Read(msV4);
+        Assert.Equal(2, fromV4.LedgerCursor);
+        Assert.Equal(0, fromV4.ChronicleCursor);
+        Assert.Empty(fromV4.KnownActiveWars);
+
+        // Fail-closed when optional ServiceRecord & OpenArms throw
+        sr.ThrowOnCalls = true;
+        oa.ThrowOnCalls = true;
+        var resilient = new BridgeEngine(kuo, supply, serviceRecord: sr, openArms: oa);
+        resilient.StepHour(DefaultCfg(), 1, currentDay: 1);
+        resilient.StepHour(DefaultCfg(), 1, currentDay: 2);
+        Assert.Equal(2, resilient.Stats.Steps);
+        Assert.True(resilient.Stats.Errors > 0);
+    }
+
+    sealed class FakeServiceRecordSource : IServiceRecordSource
+    {
+        public bool IsBound => true;
+        public bool IsActive => true;
+        public string StatusText => "linked";
+        public bool ThrowOnCalls { get; set; }
+        public List<BattleReportSnapshot> Battles { get; } = [];
+        public bool TryBind() => true;
+        public IReadOnlyList<BattleReportSnapshot> GetBattles(double sinceHours) =>
+            ThrowOnCalls ? throw new InvalidOperationException("sr boom") : Battles.ToList();
+    }
+
+    sealed class FakeOpenArmsSource : IOpenArmsSource
+    {
+        public bool IsBound => true;
+        public bool IsActive => true;
+        public string StatusText => "linked";
+        public bool ThrowOnCalls { get; set; }
+        public OpenArmsSnapshot? Snapshot { get; set; }
+        public bool TryBind() => true;
+        public OpenArmsSnapshot? ReadSnapshot(long currentDay) =>
+            ThrowOnCalls ? throw new InvalidOperationException("oa boom") : Snapshot;
+    }
+
     sealed class FakeWastelandSink : IWastelandSink
     {
         public bool IsBound => true;
@@ -932,6 +1214,11 @@ public sealed class BridgeEngineTests
         public List<(string Faction, double Amount, string Reason)> Forgiven { get; } = [];
         public List<(string Id, string Title, string Giver, string Place, string Objective, string Reward, string Source)> Jobs { get; } = [];
         public List<string> ClosedJobs { get; } = [];
+        public List<(string Town, double Amount, string Reason)> AddedHeat { get; } = [];
+        public List<(string Caption, string Place, int Weight)> Moments { get; } = [];
+        public List<OutlawCampSnapshot> Outlaws { get; } = [];
+        public Dictionary<string, string> StrikeAnswers { get; } = new(StringComparer.Ordinal);
+        public List<(string Name, string By, bool Bloodied, string Source)> StruckHideouts { get; } = [];
 
         public bool TryBind() => true;
 
@@ -969,6 +1256,33 @@ public sealed class BridgeEngineTests
             ClosedJobs.Add(id);
             return true;
         }
+
+        public bool AddHeat(string townName, double amount, string reason)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            AddedHeat.Add((townName, amount, reason));
+            return true;
+        }
+
+        public bool Moment(string caption, string place, int weight)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            Moments.Add((caption, place, weight));
+            return true;
+        }
+
+        public IReadOnlyList<OutlawCampSnapshot> GetOutlaws() =>
+            ThrowOnCalls ? throw new InvalidOperationException("twr boom") : Outlaws.ToList();
+
+        public string StrikeAnswer(string outlawName) =>
+            ThrowOnCalls ? throw new InvalidOperationException("twr boom") : StrikeAnswers.GetValueOrDefault(outlawName, "");
+
+        public bool HideoutStruck(string outlawName, string by, bool bloodied, string source)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("twr boom");
+            StruckHideouts.Add((outlawName, by, bloodied, source));
+            return true;
+        }
     }
 
     sealed class FakePlayerContext : IPlayerContext
@@ -976,6 +1290,7 @@ public sealed class BridgeEngineTests
         public bool IsNear { get; set; }
         public bool ThrowOnCalls { get; set; }
         public long PaidCats { get; private set; }
+        public List<(string Faction, float Delta)> RelationDeltas { get; } = [];
 
         public bool IsAnyPlayerNear(float x, float z, double radius)
         {
@@ -987,6 +1302,13 @@ public sealed class BridgeEngineTests
         {
             if (ThrowOnCalls) throw new InvalidOperationException("pay boom");
             PaidCats += cats;
+            return true;
+        }
+
+        public bool AdjustFactionRelation(string factionIdOrName, float delta)
+        {
+            if (ThrowOnCalls) throw new InvalidOperationException("rel boom");
+            RelationDeltas.Add((factionIdOrName, delta));
             return true;
         }
     }
@@ -1015,6 +1337,9 @@ public sealed class BridgeEngineTests
         public Dictionary<string, HashSet<string>> NationFactions { get; } = new(StringComparer.Ordinal);
         public List<string> WarringNations { get; } = [];
         public List<(string Nation, double Men)> AttritionCalls { get; } = [];
+        public List<WarPairSnapshot> ActiveWars { get; } = [];
+        public List<ChronicleNewsSnapshot> ChronicleNews { get; } = [];
+        public List<(string Nation, int Delta, string Reason)> MeritAwards { get; } = [];
 
         public bool TryBind() => BindOk;
         public IReadOnlyList<AssaultSnapshot> GetAssaults() => ThrowOnRead ? throw new InvalidOperationException("boom") : Assaults.ToList();
@@ -1031,6 +1356,15 @@ public sealed class BridgeEngineTests
         }
         public int GetAmbushes() => Ambushes;
         public IReadOnlyList<TownPressureSnapshot> GetTownPressures() => TownPressures.ToList();
+        public IReadOnlyList<WarPairSnapshot> GetActiveWars() => ActiveWars.ToList();
+        public IReadOnlyList<ChronicleNewsSnapshot> GetChronicleNews() => ChronicleNews.ToList();
+        public string? FindNationForFaction(string factionId) =>
+            NationFactions.FirstOrDefault(kv => kv.Value.Contains(factionId)).Key;
+        public int AwardCareerMerit(string nationKey, int delta, string reason)
+        {
+            MeritAwards.Add((nationKey, delta, reason));
+            return delta;
+        }
     }
 
     sealed class FakeSupplySink : ISupplySink
@@ -1050,6 +1384,7 @@ public sealed class BridgeEngineTests
         public Dictionary<(string, string), string> RaiderHomes { get; } = [];
         public List<string> BumpedRoads { get; } = [];
         public Dictionary<string, int> RoadRiskByNode { get; } = new(StringComparer.Ordinal);
+        public List<(string Node, string Good, double Amount)> StockAdded { get; } = [];
 
         public bool TryBind() => true;
         public IReadOnlyList<SupplyNodeSnapshot> GetNodes() => Nodes;
@@ -1105,6 +1440,19 @@ public sealed class BridgeEngineTests
                 decayed++;
             }
             return decayed;
+        }
+
+        public double AddStock(string nodeId, string good, double amount)
+        {
+            StockAdded.Add((nodeId, good, amount));
+            return amount;
+        }
+
+        public int CalmRoadRisk(string nodeId, int delta = 1)
+        {
+            if (!RoadRiskByNode.TryGetValue(nodeId, out int cur) || cur <= 0) return 0;
+            RoadRiskByNode[nodeId] = Math.Max(0, cur - delta);
+            return 1;
         }
     }
 }

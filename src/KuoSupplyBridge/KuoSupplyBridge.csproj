@@ -2,8 +2,8 @@
   <PropertyGroup>
     <AssemblyName>KuoSupplyBridge</AssemblyName>
     <RootNamespace>KuoSupplyBridge</RootNamespace>
-    <Version>0.2.0</Version>
-    <Description>Server-only thin C# bridge hooking KUO: Standalone wars, sieges, and caravan ambushes into PZA's Supply Lines EconomyApi and The Wasteland Remembers.</Description>
+    <Version>0.3.0</Version>
+    <Description>Server-only thin C# bridge hooking KUO: Standalone, PZA's Supply Lines, The Wasteland Remembers, PZA's Service Record, and Open Arms.</Description>
   </PropertyGroup>
 
   <Target Name="CheckMeitouDir" BeforeTargets="ResolveAssemblyReferences">

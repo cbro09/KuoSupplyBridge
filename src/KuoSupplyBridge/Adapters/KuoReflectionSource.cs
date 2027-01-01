@@ -28,6 +28,7 @@ public sealed class KuoReflectionSource : IKuoSource
     FieldInfo? _currentField;
     FieldInfo? _warField;
     FieldInfo? _chronicleField;
+    FieldInfo? _careerField;
     PropertyInfo? _factsProp;
     PropertyInfo? _gameProp;
 
@@ -39,9 +40,14 @@ public sealed class KuoReflectionSource : IKuoSource
     MethodInfo? _plunderedMethod;
     MethodInfo? _atWarAnyMethod;
     MethodInfo? _addLossMethod;
+    MethodInfo? _restingMethod;
+    MethodInfo? _warDeclaredMethod;
     MethodInfo? _siteOfMethod;
     MethodInfo? _townMethod;
+    PropertyInfo? _chronicleNewsProp;
+    PropertyInfo? _factsFileProp;
     PropertyInfo? _nationsByKeyProp;
+    MethodInfo? _careerEarnMethod;
 
     bool _triedBind;
     bool _bound;
@@ -84,11 +90,13 @@ public sealed class KuoReflectionSource : IKuoSource
             _currentField = _politicsType.GetField("Current", AnyStatic);
             _warField = _politicsType.GetField("War", AnyInstance);
             _chronicleField = _politicsType.GetField("Chronicle", AnyInstance);
+            _careerField = _politicsType.GetField("Career", AnyInstance);
             _factsProp = _politicsType.GetProperty("FactsNow", AnyInstance);
             _gameProp = _politicsType.GetProperty("Game", AnyInstance);
 
             var warType = asm.GetType("KuoLivingWorld.Warfare");
             var chronicleType = asm.GetType("KuoLivingWorld.Chronicle");
+            var careerType = asm.GetType("KuoLivingWorld.Career");
             var factsType = asm.GetType("KuoLivingWorld.Facts");
 
             if (_currentField == null || _warField == null || _chronicleField == null || warType == null || chronicleType == null)
@@ -104,6 +112,9 @@ public sealed class KuoReflectionSource : IKuoSource
             _pressureField = warType.GetField("pressure", AnyInstance);
             _plunderedMethod = warType.GetMethod("Plundered", AnyInstance, [typeof(string)]);
             _atWarAnyMethod = warType.GetMethod("AtWarAny", AnyInstance, [typeof(string)]);
+            _restingMethod = warType.GetMethod("Resting", AnyInstance, [typeof(int)]);
+            _warDeclaredMethod = warType.GetMethods(AnyStatic).FirstOrDefault(m =>
+                m.Name == "WarDeclared" && m.ReturnType == typeof(bool) && m.GetParameters().Length == 1);
             _addLossMethod = warType.GetMethods(AnyInstance).FirstOrDefault(m =>
                 m.Name == "AddLoss" &&
                 m.ReturnType == typeof(double) &&
@@ -112,7 +123,15 @@ public sealed class KuoReflectionSource : IKuoSource
                 ps[2].ParameterType == typeof(double));
             _siteOfMethod = chronicleType.GetMethod("SiteOf", AnyInstance, [typeof(string)]);
             _townMethod = chronicleType.GetMethod("Town", AnyInstance, [typeof(int)]);
+            _chronicleNewsProp = chronicleType.GetProperty("News", AnyInstance);
+            _factsFileProp = factsType?.GetProperty("File", AnyInstance);
             _nationsByKeyProp = factsType?.GetProperty("NationsByKey", AnyInstance);
+            _careerEarnMethod = careerType?.GetMethods(AnyInstance).FirstOrDefault(m =>
+                m.Name == "Earn" &&
+                m.GetParameters() is { Length: 4 } ps &&
+                ps[1].ParameterType == typeof(string) &&
+                ps[2].ParameterType == typeof(int) &&
+                ps[3].ParameterType == typeof(string));
 
             if (_assaultsProp == null || _ledgerProp == null)
             {
@@ -124,6 +143,9 @@ public sealed class KuoReflectionSource : IKuoSource
             var caps = new List<string>();
             if (_gameProp != null && _atWarAnyMethod != null && _addLossMethod != null) caps.Add("attrition");
             if (_pressureField != null) caps.Add("ambushes");
+            if (_careerField != null && _careerEarnMethod != null && _gameProp != null) caps.Add("career");
+            if (_factsFileProp != null && _restingMethod != null) caps.Add("diplomacy");
+            if (_chronicleNewsProp != null) caps.Add("news");
             _status = caps.Count > 0
                 ? $"linked to KuoLivingWorld.PoliticsSystem ({string.Join(", ", caps)})"
                 : "linked to KuoLivingWorld.PoliticsSystem";
@@ -146,6 +168,7 @@ public sealed class KuoReflectionSource : IKuoSource
     object? CurrentPolitics() => _currentField?.GetValue(null);
     object? CurrentWar() => CurrentPolitics() is { } p ? _warField?.GetValue(p) : null;
     object? CurrentChronicle() => CurrentPolitics() is { } p ? _chronicleField?.GetValue(p) : null;
+    object? CurrentCareer() => CurrentPolitics() is { } p ? _careerField?.GetValue(p) : null;
 
     public IReadOnlyList<AssaultSnapshot> GetAssaults()
     {
@@ -295,6 +318,121 @@ public sealed class KuoReflectionSource : IKuoSource
             list.Add(new TownPressureSnapshot(townRec, ResolveNodeId(chronicle, townRec), points, day));
         }
         return list;
+    }
+
+    public IReadOnlyList<WarPairSnapshot> GetActiveWars()
+    {
+        var list = new List<WarPairSnapshot>();
+        if (!_bound || _factsFileProp == null || _restingMethod == null || CurrentPolitics() is not { } p || CurrentWar() is not { } war)
+            return list;
+
+        try
+        {
+            var facts = _factsProp?.GetValue(p);
+            var file = facts != null ? _factsFileProp.GetValue(facts) : null;
+            if (file?.GetType().GetProperty("Wars", AnyInstance)?.GetValue(file) is not IList wars)
+                return list;
+
+            for (int i = 0; i < wars.Count; i++)
+            {
+                var w = wars[i];
+                if (w == null) continue;
+                if (_warDeclaredMethod != null && _warDeclaredMethod.Invoke(null, [w]) is false) continue;
+                if (_restingMethod.Invoke(war, [i]) is true) continue;
+
+                string a = ReadString(w, "A");
+                string b = ReadString(w, "B");
+                if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) continue;
+                list.Add(new WarPairSnapshot(a, b));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return list;
+        }
+        return list;
+    }
+
+    public IReadOnlyList<ChronicleNewsSnapshot> GetChronicleNews()
+    {
+        var list = new List<ChronicleNewsSnapshot>();
+        if (!_bound || _chronicleNewsProp == null || CurrentChronicle() is not { } chronicle) return list;
+
+        try
+        {
+            if (_chronicleNewsProp.GetValue(chronicle) is not IEnumerable items) return list;
+            foreach (var item in items)
+            {
+                if (item == null) continue;
+                int site = ReadInt(item, "Site");
+                string nodeId = "";
+                if (_population != null && site >= 0 && site < _population.Sites.Count)
+                {
+                    string instanceId = _population.Sites[site].InstanceId;
+                    if (!string.IsNullOrWhiteSpace(instanceId))
+                        nodeId = $"town:{instanceId}";
+                }
+                list.Add(new ChronicleNewsSnapshot(
+                    Day: ReadInt(item, "Day"),
+                    Hour: ReadInt(item, "Hour"),
+                    Kind: ReadByte(item, "Kind"),
+                    Text: ReadString(item, "Text"),
+                    Site: site,
+                    SiteNodeId: nodeId));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return list;
+        }
+        return list;
+    }
+
+    public string? FindNationForFaction(string factionId)
+    {
+        if (!_bound || string.IsNullOrWhiteSpace(factionId) || CurrentPolitics() is not { } p) return null;
+
+        try
+        {
+            var facts = _factsProp?.GetValue(p);
+            if (facts == null || _nationsByKeyProp?.GetValue(facts) is not IDictionary dict) return null;
+
+            foreach (DictionaryEntry entry in dict)
+            {
+                if (entry.Key is not string nationKey || entry.Value == null) continue;
+                var facs = entry.Value.GetType().GetProperty("Factions", AnyInstance)?.GetValue(entry.Value) as IEnumerable;
+                if (facs == null) continue;
+                foreach (var f in facs)
+                {
+                    if (f is string s && string.Equals(s, factionId, StringComparison.OrdinalIgnoreCase))
+                        return nationKey;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+        return null;
+    }
+
+    public int AwardCareerMerit(string nationKey, int delta, string reason)
+    {
+        if (!_bound || delta <= 0 || string.IsNullOrWhiteSpace(nationKey)) return 0;
+        if (_careerEarnMethod == null || _gameProp == null || CurrentPolitics() is not { } p || CurrentCareer() is not { } career)
+            return 0;
+
+        try
+        {
+            var game = _gameProp.GetValue(p);
+            if (game == null) return 0;
+            _careerEarnMethod.Invoke(career, [game, nationKey, delta, reason ?? "for wartime service"]);
+            return delta;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 0;
+        }
     }
 
     string ResolveNodeId(object? chronicle, string townRecordId)

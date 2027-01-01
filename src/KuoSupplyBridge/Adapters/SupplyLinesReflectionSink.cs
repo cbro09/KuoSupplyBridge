@@ -31,6 +31,7 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
     MethodInfo? _setBesiegedMethod;
     MethodInfo? _applyRaidShockMethod;
     MethodInfo? _raiderHomeMethod;
+    MethodInfo? _addStockMethod;
     PropertyInfo? _roadsProp;
 
     bool _triedBind;
@@ -110,6 +111,7 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
                 _applyRaidShockMethod = wt.GetMethod("ApplyRaidShock", AnyInstance,
                     [typeof(string), typeof(string), typeof(double?), typeof(string)]);
                 _raiderHomeMethod = wt.GetMethod("RaiderHome", AnyInstance, [typeof(string), wt.GetMethod("Find", AnyInstance, [typeof(string)])?.ReturnType ?? typeof(object)]);
+                _addStockMethod = wt.GetMethod("AddStock", AnyInstance, [typeof(string), typeof(string), typeof(double)]);
                 _roadsProp = wt.GetProperty("Roads", AnyInstance);
                 _hasDeep = _setBesiegedMethod != null && _applyRaidShockMethod != null;
             }
@@ -268,6 +270,55 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
             decayed++;
         }
         return decayed;
+    }
+
+    public double AddStock(string nodeId, string good, double amount)
+    {
+        if (!_bound || _addStockMethod == null || string.IsNullOrEmpty(nodeId) || string.IsNullOrEmpty(good) ||
+            !(amount > 0) || !double.IsFinite(amount) || _worldField?.GetValue(null) is not { } world)
+            return 0;
+
+        try
+        {
+            var res = _addStockMethod.Invoke(world, [nodeId, good, amount]);
+            return res is double d && double.IsFinite(d) && d > 0 ? d : 0;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 0;
+        }
+    }
+
+    public int CalmRoadRisk(string nodeId, int delta = 1)
+    {
+        if (!_bound || delta <= 0 || string.IsNullOrEmpty(nodeId) || _roadsProp == null || _worldField?.GetValue(null) is not { } world)
+            return 0;
+
+        try
+        {
+            var roads = _roadsProp.GetValue(world);
+            if (roads == null) return 0;
+            var neighborsMethod = roads.GetType().GetMethod("Neighbors", AnyInstance, [typeof(string)]);
+            if (neighborsMethod?.Invoke(roads, [nodeId]) is not IEnumerable edges) return 0;
+
+            int calmed = 0;
+            foreach (var edge in edges)
+            {
+                if (edge == null) continue;
+                var prop = edge.GetType().GetProperty("HostileBandsNear", AnyInstance);
+                if (prop == null || !prop.CanWrite) continue;
+                int cur = prop.GetValue(edge) is int v ? v : 0;
+                if (cur <= 0) continue;
+                int next = Math.Max(0, cur - delta);
+                prop.SetValue(edge, next);
+                calmed++;
+            }
+            return calmed;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 0;
+        }
     }
 
     static string GetString(IReadOnlyDictionary<string, object> d, string key) =>

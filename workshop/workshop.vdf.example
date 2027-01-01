@@ -6,6 +6,6 @@
 	"previewfile"	"C:\\path\\to\\KuoSupplyBridge\\preview.png"
 	"visibility"	"0"
 	"title"		"KuoSupplyBridge (KUO: Standalone <-> PZA Supply Lines) [MeitouClient]"
-	"description"	"Server-only MeitouClient C# bridge connecting KUO: Standalone wars & sieges to PZA's Supply Lines EconomyApi. Built on MeitouClient v0.59.2 (API 11). GPL-3.0-or-later."
-	"changenote"	"v0.3.1: add full Clans (multi-faction) support — per-clan contract participation, SplitMultiClanRewards setting, per-clan KUO Career Merit caps, targeted attacker retaliation, per-base Open Arms labour routing, and v6 save persistence."
+	"description"	"Client + server MeitouClient C# bridge connecting KUO: Standalone, PZA's Supply Lines, TWR, Service Record, Open Arms, and Fiefdom. Built on MeitouClient v0.61.0 (API 11). GPL-3.0-or-later."
+	"changenote"	"v0.4.2: MeitouClient v0.61.0 compatibility + unified Fiefdom/Open Arms Mark-for-Sale cage export (desk cage fallback scan, out/on-loan guard, CaptiveLedger/Rebellion/OverseerBoard cleanup)."
 }

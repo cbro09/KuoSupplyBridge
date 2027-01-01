@@ -5,7 +5,10 @@ using Meitou.Modding;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Construction;
 using Meitou.Simulation.Dialogue;
+using Meitou.Simulation.Factions;
+using Meitou.Simulation.Locks;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Trading;
 
@@ -91,7 +94,52 @@ public sealed class KuoSupplyBridgeSystem :
         }
     }
 
-    void HandleToggleMarkForSale(World world, ToggleMarkForSaleCommand cmd)
+    internal static bool CanMarkForSale(
+        bool isPlayer,
+        int captiveFaction,
+        int ownerFaction,
+        byte slaveState,
+        int slaveOwner,
+        bool isDead,
+        bool isAnimal,
+        bool isOutOrOnLoan,
+        out string? rejectReason)
+    {
+        if (isPlayer)
+        {
+            rejectReason = "player character cannot be marked for sale";
+            return false;
+        }
+        if (captiveFaction == ownerFaction)
+        {
+            rejectReason = $"belongs to faction {ownerFaction}";
+            return false;
+        }
+        if (isDead)
+        {
+            rejectReason = "is dead";
+            return false;
+        }
+        if (isAnimal)
+        {
+            rejectReason = "is an animal";
+            return false;
+        }
+        if (slaveState != 0 && slaveOwner == ownerFaction)
+        {
+            rejectReason = $"is an enslaved worker of faction {ownerFaction}";
+            return false;
+        }
+        if (isOutOrOnLoan)
+        {
+            rejectReason = "is currently out working or on loan via Open Arms";
+            return false;
+        }
+        rejectReason = null;
+        return true;
+    }
+
+    internal void HandleToggleMarkForSale(World world, ToggleMarkForSaleCommand cmd)
     {
         if (cmd.CaptiveLastingId == 0 || string.IsNullOrWhiteSpace(cmd.CageSiteId)) return;
 
@@ -105,14 +153,29 @@ public sealed class KuoSupplyBridgeSystem :
         var cage = world.Fixtures.Find(cmd.CageSiteId);
         if (cage == null || cage.Owner != ownerFaction) return;
 
-        // Verify the captive is alive, non-player, and actually occupying this cage.
+        // Verify the captive is alive, non-player, eligible, and actually occupying this cage.
         var cid = world.LastingIds.Find(new LastingId(cmd.CaptiveLastingId));
         if (cid.IsNone || !world.Characters.TryResolveNext(cid, out int slot)) return;
         var cold = world.Characters.Cold(slot);
-        if (cold == null || cold.IsPlayer) return;
-        if (cold.SlaveState != 0 && cold.SlaveOwner == ownerFaction)
+        if (cold == null) return;
+
+        bool isDead = cold.Medical is { Dead: true } ||
+                      (uint)slot >= (uint)world.Characters.Previous.Length ||
+                      !world.Characters.Previous[slot].Alive;
+        bool isOutOrOnLoan = _openArms.IsSlaveOutOrOnLoan(cmd.CaptiveLastingId);
+
+        if (!CanMarkForSale(
+                cold.IsPlayer,
+                cold.Faction,
+                ownerFaction,
+                cold.SlaveState,
+                cold.SlaveOwner,
+                isDead,
+                SquadRegistry.IsAnimal(cold),
+                isOutOrOnLoan,
+                out string? rejectReason))
         {
-            _log($"mark-for-sale ignored: {cold.Name} ({cmd.CaptiveLastingId}) is an enslaved worker of faction {ownerFaction}");
+            _log($"mark-for-sale ignored: {cold.Name} ({cmd.CaptiveLastingId}) {rejectReason}");
             return;
         }
         if (cage.Occupant != cid) return;
@@ -226,20 +289,25 @@ public sealed class KuoSupplyBridgeSystem :
             world.GameHours < lastExport + FiefdomExportCooldownHours)
             return;
 
-        var prisoners = _fiefdom.GetPrisoners(world, originTownKey);
-        if (prisoners.Count == 0) return;
+        var candidates = CollectExportCandidates(world, originTownKey, playerTown, townNum, ownerFaction);
+        if (candidates.Count == 0) return;
 
         int exported = 0;
         int maxTrip = Math.Clamp(cfg.MaxSlavesPerCaravanTrip, 1, 16);
 
-        for (int i = 0; i < prisoners.Count && exported < maxTrip; i++)
+        for (int i = 0; i < candidates.Count && exported < maxTrip; i++)
         {
-            var p = prisoners[i];
+            var p = candidates[i];
+            if (p.LastingId == 0 || string.IsNullOrEmpty(p.CageSite)) continue;
             if (!_engine.MarkedForSale.Contains(p.LastingId)) continue;
+            if (_openArms.IsSlaveOutOrOnLoan(p.LastingId)) continue;
+            if (world.Fixtures.Find(p.CageSite) is { } cage && cage.Owner != ownerFaction) continue;
             if (!world.Characters.TryResolveNext(p.Id, out int slot)) continue;
             var cold = world.Characters.Cold(slot);
-            if (cold == null || cold.IsPlayer) continue;
-            if (world.Characters.Previous.Length <= slot || !world.Characters.Previous[slot].Alive) continue;
+            if (cold == null || cold.IsPlayer || cold.Faction == ownerFaction) continue;
+            if (cold.Medical is { Dead: true } || SquadRegistry.IsAnimal(cold)) continue;
+            if (cold.SlaveState != 0 && cold.SlaveOwner == ownerFaction) continue;
+            if ((uint)slot >= (uint)world.Characters.Previous.Length || !world.Characters.Previous[slot].Alive) continue;
 
             long basePrice = Math.Max(100L, SlaveTradePatches.GetBaseSalePrice(cold, fallback: 400));
 
@@ -247,7 +315,7 @@ public sealed class KuoSupplyBridgeSystem :
             try
             {
                 world.Fixtures.ReleaseHeld(world, p.Id);
-                Meitou.Simulation.Locks.FixtureRegistry.ClearSlave(world, cold);
+                FixtureRegistry.ClearSlave(world, cold);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -255,6 +323,9 @@ public sealed class KuoSupplyBridgeSystem :
             }
 
             if (!world.Characters.Remove(p.Id)) continue;
+
+            // Clean up Open Arms rebellion plots, CaptiveLedger entry, and Overseer pen state.
+            _openArms.ReleaseExportedCaptive(p.LastingId);
 
             var (mult, payout, labour) = _engine.RecordFiefdomSlaveExport(
                 cfg, destNodeId, ownerFaction, p.LastingId, p.Name, basePrice);
@@ -264,6 +335,93 @@ public sealed class KuoSupplyBridgeSystem :
 
         if (exported > 0)
             _lastFiefdomSlaveExportHour[routeKey] = world.GameHours;
+    }
+
+    internal readonly record struct ExportCandidate(CharacterId Id, ulong LastingId, string Name, string CageSite);
+
+    internal static List<ExportCandidate> MergeAndFilterExportCandidates(
+        IEnumerable<ExportCandidate> fiefdomPrisoners,
+        IEnumerable<ExportCandidate> cageScanCandidates,
+        IReadOnlySet<ulong> markedForSale,
+        Func<ulong, bool> isOutOrOnLoan)
+    {
+        var result = new List<ExportCandidate>();
+        var seen = new HashSet<ulong>();
+
+        void AddIfEligible(ExportCandidate c)
+        {
+            if (c.LastingId == 0 || string.IsNullOrEmpty(c.CageSite)) return;
+            if (!markedForSale.Contains(c.LastingId)) return;
+            if (isOutOrOnLoan(c.LastingId)) return;
+            if (!seen.Add(c.LastingId)) return;
+            result.Add(c);
+        }
+
+        foreach (var c in fiefdomPrisoners) AddIfEligible(c);
+        foreach (var c in cageScanCandidates) AddIfEligible(c);
+        return result;
+    }
+
+    List<ExportCandidate> CollectExportCandidates(
+        World world,
+        string originTownKey,
+        PlayerTown? playerTown,
+        int townNum,
+        int ownerFaction)
+    {
+        var fromFiefdom = _fiefdom.GetPrisoners(world, originTownKey)
+            .Select(p => new ExportCandidate(p.Id, p.LastingId, p.Name, p.CageSite));
+
+        var fromCages = new List<ExportCandidate>();
+        if (playerTown != null && townNum >= 0)
+        {
+            var cages = world.Fixtures.Cages;
+            for (int i = 0; i < cages.Count; i++)
+            {
+                var cage = cages[i];
+                if (string.IsNullOrEmpty(cage.Id) || cage.Owner != ownerFaction || cage.Occupant.IsNone) continue;
+                if (!IsCageInPlayerTown(world, cage, playerTown, townNum, ownerFaction)) continue;
+                if (!world.Characters.TryResolveNext(cage.Occupant, out int slot)) continue;
+                var cold = world.Characters.Cold(slot);
+                if (cold == null || cold.IsPlayer || cold.Faction == ownerFaction) continue;
+                if (cold.Medical is { Dead: true } || SquadRegistry.IsAnimal(cold)) continue;
+                if (cold.SlaveState != 0 && cold.SlaveOwner == ownerFaction) continue;
+                if ((uint)slot >= (uint)world.Characters.Previous.Length || !world.Characters.Previous[slot].Alive) continue;
+
+                ulong lid = cold.LastingId.IsNone ? 0UL : cold.LastingId.Value;
+                if (lid == 0) continue;
+                fromCages.Add(new ExportCandidate(cage.Occupant, lid, cold.Name, cage.Id));
+            }
+        }
+
+        return MergeAndFilterExportCandidates(
+            fromFiefdom,
+            fromCages,
+            _engine.MarkedForSale,
+            _openArms.IsSlaveOutOrOnLoan);
+    }
+
+    static bool IsCageInPlayerTown(World world, Fixture cage, PlayerTown playerTown, int townNum, int ownerFaction)
+    {
+        if (cage.Wild > 0) return cage.Wild == townNum;
+
+        BuildSite? site = !string.IsNullOrEmpty(cage.Id) ? world.Buildings.Find(cage.Id) : null;
+        if (site == null && !string.IsNullOrEmpty(cage.Building))
+            site = world.Buildings.Find(cage.Building);
+        if (site != null)
+        {
+            if (!site.Complete || site.Destroyed || site.Owner != ownerFaction) return false;
+            int siteTown = site.Town;
+            if (siteTown <= 0 && !string.IsNullOrEmpty(site.Parent) && world.Buildings.Find(site.Parent) is { Town: > 0 } outer)
+                siteTown = outer.Town;
+            if (siteTown > 0) return siteTown == townNum;
+        }
+
+        float radius = playerTown.Radius;
+        if (!float.IsFinite(radius) || radius <= 0f) return false;
+        float dx = cage.Position.X - playerTown.Position.X;
+        float dz = cage.Position.Z - playerTown.Position.Z;
+        return dx * dx + dz * dz <= radius * radius;
     }
 
     string? ResolveTradeNodeId(World world, string? siteIdOrName, CharacterId sellerCharacter)
@@ -548,13 +706,16 @@ public sealed class KuoSupplyBridgeSystem :
             if (cid.IsNone || !world.Characters.TryResolveNext(cid, out int slot)) return false;
             var cold = world.Characters.Cold(slot);
             if (cold == null || cold.IsPlayer) return false;
+            if (cold.Medical is { Dead: true } || SquadRegistry.IsAnimal(cold)) return false;
             if ((uint)slot >= (uint)world.Characters.Previous.Length || !world.Characters.Previous[slot].Alive) return false;
-            // Keep only while actually held inside a cage and not enslaved as a worker by the cage owner.
+            if (_openArms.IsSlaveOutOrOnLoan(lid)) return false;
+            // Keep only while actually held inside a cage, not recruited, and not enslaved as a worker by the cage owner.
             var cages = world.Fixtures.Cages;
             for (int i = 0; i < cages.Count; i++)
             {
                 if (cages[i].Occupant != cid) continue;
-                return cold.SlaveState == 0 || cold.SlaveOwner != cages[i].Owner;
+                return cold.Faction != cages[i].Owner &&
+                       (cold.SlaveState == 0 || cold.SlaveOwner != cages[i].Owner);
             }
             return false;
         });

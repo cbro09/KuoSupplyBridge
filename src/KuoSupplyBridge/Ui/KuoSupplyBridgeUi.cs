@@ -62,7 +62,7 @@ public sealed class KuoSupplyBridgeUi : IUiExtension
         string caption = marked ? "Queued for Sale (Cancel)" : "Mark for Sale";
         string tooltip = marked
             ? $"{occ.Name} is explicitly queued for sale on outgoing Fiefdom caravans bound for Slaver NPC towns. Click to cancel and keep them safe.{ratesText}"
-            : $"Queue {occ.Name} for export on outgoing Fiefdom caravans bound for Slaver NPC towns (recruits, enslaved town workers, Open Arms desk captives, and unmarked captives are never sold).{ratesText}";
+            : $"Queue {occ.Name} for export on outgoing Fiefdom caravans bound for Slaver NPC towns (unmarked captives, recruits, enslaved workers, and slaves currently out working or on loan are never sold).{ratesText}";
 
         yield return new UiBuildingAction(
             caption,

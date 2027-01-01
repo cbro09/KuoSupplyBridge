@@ -44,18 +44,23 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 ## Mods It Works With & Compatibility
 
 ### Core Bridged Mods
-- **MeitouClient v0.56.0+** (built against **v0.59.2**, .NET 11, API 11). Does nothing in vanilla Kenshi.
+- **MeitouClient v0.56.0+** (built against **v0.61.0**, .NET 11, API 11). Does nothing in vanilla Kenshi.
 - **[KUO: Standalone](https://steamcommunity.com/sharedfiles/filedetails/?id=3852999173)** (`KuoLivingWorld`) by BeatTheCount — source of wars, sieges, raids, conquests, diplomacy, leader events, Career Merit, and army levy caps.
 - **[PZA's Supply Lines](https://steamcommunity.com/sharedfiles/filedetails/?id=3853017634)** (`SupplyLines.Meitou`, `EconomyApi` v4+) by PZA — town stockpiles, `labour` stock, treasuries, dynamic prices, road risk, loot caravans, and the `Shift+U` Supply Ledger.
 
 ### Optional Deep Integrations (Zero Extra Setup)
 - **[The Wasteland Remembers](https://steamcommunity.com/sharedfiles/filedetails/?id=3839368189)** (`LivingWastelandMeitou`, `WastelandApi` v11) — live war/diplomacy/leader news, `Jobs`-tab contracts, outlaw camp loop + NPC strikes, faction heat/pardons, Moments, and Squad History.
 - **[PZA's Service Record](https://steamcommunity.com/sharedfiles/filedetails/?id=3845303993)** (`pza.servicerecord`, `ServiceRecordApi` v1+) — major battle wins become TWR Moments, road-risk relief, and light KUO attrition.
-- **[Open Arms](https://steamcommunity.com/sharedfiles/filedetails/?id=3849771364)** (`open.arms`) — slave work hours generate Supply Lines `labour` stock; rebellions log to TWR Squad History.
+- **[Open Arms](https://steamcommunity.com/sharedfiles/filedetails/?id=3849771364)** (`open.arms`) — slave work hours generate Supply Lines `labour` stock; rebellions log to TWR Squad History; export cleanup releases `CaptiveLedger` entries, quells rebellion plots, and clears Overseer pen slave state cleanly.
 - **[Fiefdom](https://steamcommunity.com/sharedfiles/filedetails/?id=3843652260)** — hooks `FiefdomApi.RegisterCaravanSaleHandler` so outgoing food caravans qualify for `Siege Relief` / `Supply Crisis` contracts and caravans visiting Slaver NPC towns export **only** captives marked `Mark for Sale` at live labour prices.
 
+### Fiefdom + Open Arms Cage & Slavery Unification *(v0.4.2)*
+- **Cage partitioning (no hard conflict):** Open Arms registers `FiefdomApi.RegisterCageFilter("open.arms", ...)` to claim only cages/poles assigned to an Open Arms Overseer Desk. Non-desk cages stay managed by Fiefdom (`AutoCageHostiles = true`, `StewardSentencingAllowed = true`, and **`EnslavePrisoners = false` by default** — Fiefdom only runs parallel slavery if you explicitly turn it on per town).
+- **Unified `Mark for Sale` export:** Because `FiefdomApi.GetPrisoners` skips Open Arms desk cages, `KuoSupplyBridge` merges `GetPrisoners` with a town-scoped fallback scan of `world.Fixtures.Cages` (deduplicated by `LastingId`), keeping strict opt-in `MarkedForSale` gating so unmarked captives, recruits, enslaved workers, and slaves currently out working (`Away`) or on loan (`OnLoan`) are never sold or even markable.
+- **No `CaptiveLedger` ghost leak:** Right after an exported captive is removed from the world (`world.Characters.Remove`), `KuoSupplyBridge` calls Open Arms' `RebellionSystem.Quell`, `CaptiveLedger.Release`, and clears `Slave`/`Checked`/`Away`/`LoanUntil`/`Borrower` on matching Overseer pens (leaving each pen attached to its desk so Fiefdom never reclaims an empty desk cage).
+
 ### Broad Modpack Compatibility
-- **Client + Server (`"serverOnly": false`, `apiVersion: 11`):** Because `v0.4.0` adds the native in-game **`Mark for Sale`** cage button and MP-synced labour rate tooltips, install `KuoSupplyBridge` on **both the server and joining client PCs** in `mods/KuoSupplyBridge/` and enable `KuoSupplyBridge.mod` in `mods.cfg` (after `ModSettings.mod`).
+- **Client + Server (`"serverOnly": false`, `apiVersion: 11`):** Because `v0.4.x` adds the native in-game **`Mark for Sale`** cage button and MP-synced labour rate tooltips, install `KuoSupplyBridge` on **both the server and joining client PCs** in `mods/KuoSupplyBridge/` and enable `KuoSupplyBridge.mod` in `mods.cfg` (after `ModSettings.mod`).
 - **Zero FCS / data edits:** `KuoSupplyBridge.mod` is an empty format-16 stub — touches no `.mod` records, shaders, or assets.
 - **Dustlife-aware:** Automatically skips its own hourly road-risk decay if a `Dustlife*` assembly is loaded so road danger never double-decays.
 - **Fail-closed:** Zero hard dependencies are declared in `meitou.json` — if any bridged mod is absent or changes internal signatures, `KuoSupplyBridge` degrades gracefully without crashing your save or server.
@@ -64,21 +69,21 @@ Imagine you and your friends build a small **Fiefdom** outpost in the Border Zon
 
 ### Dedicated Server (Pelican / Linux) + Clients
 
-Extract `KuoSupplyBridge-v0.4.1-workshop.zip` (or `KuoSupplyBridge-v0.4.1-pelican.zip`) into `mods/KuoSupplyBridge/` on **both the dedicated server** (`/home/container/mods/KuoSupplyBridge/` or your mounted workshop/mods path) **and every player's PC** (`Kenshi/mods/KuoSupplyBridge/`), and add `KuoSupplyBridge.mod` at the end of `mods.cfg`.
+Extract `KuoSupplyBridge-v0.4.2-workshop.zip` (or `KuoSupplyBridge-v0.4.2-pelican.zip`) into `mods/KuoSupplyBridge/` on **both the dedicated server** (`/home/container/mods/KuoSupplyBridge/` or your mounted workshop/mods path) **and every player's PC** (`Kenshi/mods/KuoSupplyBridge/`), and add `KuoSupplyBridge.mod` at the end of `mods.cfg`.
 
 > **Upgrading from v0.3.x?** Delete the old server-only copy from `<MEITOU_DATA_DIR>/plugins/KuoSupplyBridge/` so it is not loaded twice! Save format v7 reads v1–v6 saves cleanly.
 
 ### Solo / Listen Host / Steam Workshop
 
-Extract `KuoSupplyBridge-v0.4.1-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes the empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms", "fiefdom"]` in `meitou.json`) and enable it in the Meitou launcher.
+Extract `KuoSupplyBridge-v0.4.2-workshop.zip` into `Kenshi/mods/KuoSupplyBridge/` (includes the empty FCS format-16 `KuoSupplyBridge.mod` stub and `"loadAfter": ["KuoStandalone", "pza.supplylines", "LivingWastelandMeitou", "pza.servicerecord", "open.arms", "fiefdom"]` in `meitou.json`) and enable it in the Meitou launcher.
 
 ### Verify on First Boot
 
 On **dedicated servers**, check `<MEITOU_DATA_DIR>/logs/log.txt` (e.g. `data/logs/log.txt`) after the world ticks for the startup and one-time link summary lines:
 
 ```text
-[cb.kuosupplybridge] initialized (serverOnly=false, apiVersion=11, version=0.4.1)
-[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, multi-clan-career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks + labour pricing + item classification (active=True, deep=True, labour=True) | TWR: linked to WastelandApi v11 (...) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions) (active=True) | Fiefdom: linked to Fiefdom (caravan-sales, prisoner-export) | armyPatch=True | slavePatch=True
+[cb.kuosupplybridge] initialized (serverOnly=false, apiVersion=11, version=0.4.2)
+[cb.kuosupplybridge] bridge link ready: KUO: linked to KuoLivingWorld.PoliticsSystem (attrition, ambushes, career, multi-clan-career, diplomacy, news) (active=True) | SupplyLines: linked to EconomyApi v4 + SupplyWorld deep hooks + labour pricing + item classification (active=True, deep=True, labour=True) | TWR: linked to WastelandApi v11 (...) (active=True, contracts=0) | SR: linked to ServiceRecordApi (battles) (active=True) | OpenArms: linked to OpenArms (work-hours, rebellions, quell, captive-ledger, overseer-board+run) (active=True) | Fiefdom: linked to Fiefdom (caravan-sales, prisoner-export) | armyPatch=True | slavePatch=True
 ```
 
 > **Note on RCON / Admin Web UI:** MeitouClient's RCON and Admin Web UI do **not** dispatch mod console commands (`AddConsoleCommand`). On dedicated servers, use `data/logs/log.txt` (or the headless `--control-port` console). In **solo / listen-host** games, you can also run these commands in the in-game tilde (`~`) dev console:
@@ -122,11 +127,11 @@ All 54 `KuoSupplyBridge` settings are marked `Server = true` (live-editable righ
 
 ## Build & Test
 
-Requires .NET 11 SDK and MeitouClient v0.59.2 assemblies:
+Requires .NET 11 SDK and MeitouClient v0.61.0 assemblies:
 
 ```bash
-dotnet build src/KuoSupplyBridge/KuoSupplyBridge.csproj -c Release -p:MeitouDir=/path/to/Meitou-0.59.2-linux-x64
-dotnet test tests/KuoSupplyBridge.Tests/KuoSupplyBridge.Tests.csproj -c Release -p:MeitouDir=/path/to/Meitou-0.59.2-linux-x64
+dotnet build src/KuoSupplyBridge/KuoSupplyBridge.csproj -c Release -p:MeitouDir=/path/to/Meitou-0.61.0-linux-x64
+dotnet test tests/KuoSupplyBridge.Tests/KuoSupplyBridge.Tests.csproj -c Release -p:MeitouDir=/path/to/Meitou-0.61.0-linux-x64
 ```
 
 ## Steam Workshop Packaging

@@ -7,6 +7,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <MeitouDir Condition="'$(MeitouDir)' == '' and '$(MEITOU_GAME_DIR)' != ''">$(MEITOU_GAME_DIR)</MeitouDir>
-    <MeitouDir Condition="'$(MeitouDir)' == ''">/tmp/meitou-0.59.2/Meitou-0.59.2-linux-x64</MeitouDir>
+    <MeitouDir Condition="'$(MeitouDir)' == ''">/tmp/meitou-0.61.0/Meitou-0.61.0-linux-x64</MeitouDir>
   </PropertyGroup>
 </Project>

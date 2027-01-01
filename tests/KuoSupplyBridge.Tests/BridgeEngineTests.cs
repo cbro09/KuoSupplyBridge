@@ -1653,9 +1653,9 @@ public sealed class BridgeEngineTests
     }
 
     [Fact]
-    public void MeitouManifest_HasVersion041_AndLowercaseFiefdomLoadAfter()
+    public void MeitouManifest_HasVersion042_AndLowercaseFiefdomLoadAfter()
     {
-        Assert.Equal("0.4.1", KuoSupplyBridgeMod.VersionString);
+        Assert.Equal("0.4.2", KuoSupplyBridgeMod.VersionString);
 
         string manifestPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "KuoSupplyBridge", "meitou.json"));
@@ -1663,7 +1663,7 @@ public sealed class BridgeEngineTests
 
         using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
         var root = doc.RootElement;
-        Assert.Equal("0.4.1", root.GetProperty("version").GetString());
+        Assert.Equal("0.4.2", root.GetProperty("version").GetString());
 
         var loadAfter = root.GetProperty("loadAfter").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Contains("fiefdom", loadAfter);

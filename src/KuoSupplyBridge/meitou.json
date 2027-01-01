@@ -1,6 +1,6 @@
 {
   "id": "cb.kuosupplybridge",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "apiVersion": 11,
   "serverOnly": false,
   "gameVersion": ">=0.56.0",

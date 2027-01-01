@@ -6,21 +6,35 @@ using Meitou.Simulation;
 namespace KuoSupplyBridge.Adapters;
 
 /// <summary>
-/// Zero-compile-dependency reflection adapter for Open Arms (<c>OpenArms.Prisoners.PrisonerSystem</c>
-/// and <c>OpenArms.Rebellion.RebellionSystem</c>). Fails closed if Open Arms is absent or changes internals.
+/// Zero-compile-dependency reflection adapter for Open Arms (<c>OpenArms.Prisoners.PrisonerSystem</c>,
+/// <c>OpenArms.Rebellion.RebellionSystem</c>, <c>OpenArms.Slavery.CaptiveSystem</c>, and
+/// <c>OpenArms.Overseeing.OverseerSystem</c>). Fails closed if Open Arms is absent or changes internals.
 /// </summary>
 public sealed class OpenArmsReflectionSource : IOpenArmsSource
 {
     const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+    const string CaptiveLedgerTypeName = "OpenArms.Slavery.CaptiveLedger";
 
     readonly Action<string> _log;
 
     World? _world;
     object? _prisonerSys;
     object? _rebellionSys;
+    object? _captiveSys;
+    object? _overseerSys;
+
     PropertyInfo? _recordsProp;
     PropertyInfo? _townsProp;
     PropertyInfo? _rebelsProp;
+    MethodInfo? _quellMethod;
+
+    FieldInfo? _ledgerField;
+    MethodInfo? _ledgerReleaseMethod;
+    PropertyInfo? _ledgerRecordsProp;
+    FieldInfo? _ledgerRecordsField;
+
+    PropertyInfo? _boardProp;
+    PropertyInfo? _runProp;
 
     bool _triedBind;
     bool _bound;
@@ -39,6 +53,18 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
             _world = world;
             _prisonerSys = null;
             _rebellionSys = null;
+            _captiveSys = null;
+            _overseerSys = null;
+            _recordsProp = null;
+            _townsProp = null;
+            _rebelsProp = null;
+            _quellMethod = null;
+            _ledgerField = null;
+            _ledgerReleaseMethod = null;
+            _ledgerRecordsProp = null;
+            _ledgerRecordsField = null;
+            _boardProp = null;
+            _runProp = null;
             _bound = false;
             _triedBind = false;
         }
@@ -48,34 +74,65 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
     {
         if (_bound) return true;
         if (_triedBind) return false;
+
+        if (_world == null)
+        {
+            _triedBind = true;
+            _status = "waiting for world";
+            return false;
+        }
+
+        return TryBindSystems(_world.Systems);
+    }
+
+    internal bool TryBindSystems(IEnumerable<object?> systems)
+    {
+        if (_bound) return true;
+        if (_triedBind) return false;
         _triedBind = true;
 
         try
         {
-            if (_world == null)
-            {
-                _status = "waiting for world";
-                return false;
-            }
-
-            foreach (var sys in _world.Systems)
+            foreach (var sys in systems)
             {
                 if (sys == null) continue;
-                string? fn = sys.GetType().FullName;
+                var st = sys.GetType();
+                string? fn = st.FullName;
                 if (fn == "OpenArms.Prisoners.PrisonerSystem")
                 {
                     _prisonerSys = sys;
-                    _recordsProp = sys.GetType().GetProperty("Records", AnyInstance);
+                    _recordsProp = st.GetProperty("Records", AnyInstance);
                     _townsProp = _recordsProp?.PropertyType.GetProperty("Towns", AnyInstance);
                 }
                 else if (fn == "OpenArms.Rebellion.RebellionSystem")
                 {
                     _rebellionSys = sys;
-                    _rebelsProp = sys.GetType().GetProperty("Rebels", AnyInstance);
+                    _rebelsProp = st.GetProperty("Rebels", AnyInstance);
+                    _quellMethod = st.GetMethod("Quell", AnyInstance, [typeof(ulong)]);
+                }
+                else if (fn == "OpenArms.Slavery.CaptiveSystem")
+                {
+                    _captiveSys = sys;
+                    _ledgerField = st.GetFields(AnyInstance)
+                        .FirstOrDefault(f => f.FieldType.FullName == CaptiveLedgerTypeName);
+                    if (_ledgerField != null)
+                    {
+                        var lt = _ledgerField.FieldType;
+                        _ledgerReleaseMethod = lt.GetMethod("Release", BindingFlags.NonPublic | BindingFlags.Instance, [typeof(ulong)])
+                            ?? lt.GetMethod("Release", AnyInstance, [typeof(ulong)]);
+                        _ledgerRecordsProp = lt.GetProperty("Records", AnyInstance);
+                        _ledgerRecordsField = lt.GetField("_records", AnyInstance);
+                    }
+                }
+                else if (fn == "OpenArms.Overseeing.OverseerSystem")
+                {
+                    _overseerSys = sys;
+                    _boardProp = st.GetProperty("Board", BindingFlags.Public | BindingFlags.Instance);
+                    _runProp = st.GetProperty("Run", BindingFlags.Public | BindingFlags.Instance);
                 }
             }
 
-            if (_prisonerSys == null && _rebellionSys == null)
+            if (_prisonerSys == null && _rebellionSys == null && _captiveSys == null && _overseerSys == null)
             {
                 _status = "OpenArms systems not loaded";
                 return false;
@@ -84,6 +141,10 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
             var caps = new List<string>();
             if (_prisonerSys != null && _recordsProp != null && _townsProp != null) caps.Add("work-hours");
             if (_rebellionSys != null && _rebelsProp != null) caps.Add("rebellions");
+            if (_rebellionSys != null && _quellMethod != null) caps.Add("quell");
+            if (_captiveSys != null && _ledgerField != null && _ledgerReleaseMethod != null) caps.Add("captive-ledger");
+            if (_overseerSys != null && _boardProp != null)
+                caps.Add(_runProp != null ? "overseer-board+run" : "overseer-board");
 
             _bound = true;
             _status = caps.Count > 0
@@ -103,6 +164,181 @@ public sealed class OpenArmsReflectionSource : IOpenArmsSource
     public void RetryBind()
     {
         if (!_bound) _triedBind = false;
+    }
+
+    /// <summary>
+    /// Returns true if any Open Arms Overseer desk pen (or loose pen) tracks <paramref name="lastingId"/>
+    /// as currently out working (<c>Away</c>) or on loan (<c>OnLoan</c>). Fails safe to false when absent.
+    /// </summary>
+    public bool IsSlaveOutOrOnLoan(ulong lastingId)
+    {
+        if (lastingId == 0 || _overseerSys == null || _boardProp == null) return false;
+
+        try
+        {
+            object? board = _boardProp.GetValue(_overseerSys);
+            if (board == null) return false;
+
+            foreach (var pen in EnumeratePens(board))
+            {
+                if (pen == null) continue;
+                var pt = pen.GetType();
+                if (!TryReadUInt64(pt, pen, "Slave", out ulong slave) || slave != lastingId) continue;
+
+                bool away = TryReadBool(pt, pen, "Away", out bool a) && a;
+                bool onLoan = TryReadBool(pt, pen, "OnLoan", out bool l)
+                    ? l
+                    : TryReadDouble(pt, pen, "LoanUntil", out double until) && !double.IsNaN(until);
+                if (away || onLoan) return true;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Cleans up Open Arms state for a captive that has been removed from the world after export:
+    /// quells rebellion plots, releases the <c>CaptiveLedger</c> entry to prevent ghost leaks,
+    /// and clears slave state on matching Overseer pens while keeping the pens attached to their desks.
+    /// </summary>
+    public void ReleaseExportedCaptive(ulong lastingId)
+    {
+        if (lastingId == 0) return;
+
+        // 1. Rebellion plots / active rebels
+        if (_rebellionSys != null && _quellMethod != null)
+        {
+            try
+            {
+                _quellMethod.Invoke(_rebellionSys, [lastingId]);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+
+        // 2. CaptiveLedger record release (prevents permanent ghost entry after LastingIds removal)
+        if (_captiveSys != null && _ledgerField != null && _ledgerReleaseMethod != null)
+        {
+            try
+            {
+                object? ledger = _ledgerField.GetValue(_captiveSys);
+                if (ledger != null)
+                {
+                    var records = _ledgerRecordsProp?.GetValue(ledger) as IDictionary
+                        ?? _ledgerRecordsField?.GetValue(ledger) as IDictionary;
+                    if (records == null || records.Contains(lastingId))
+                        _ledgerReleaseMethod.Invoke(ledger, [lastingId]);
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+
+        // 3. OverseerBoard pens (clear slave fields without detaching the pen from its desk)
+        if (_overseerSys != null && _boardProp != null)
+        {
+            try
+            {
+                object? board = _boardProp.GetValue(_overseerSys);
+                if (board != null)
+                {
+                    foreach (var pen in EnumeratePens(board))
+                    {
+                        if (pen == null) continue;
+                        var pt = pen.GetType();
+                        if (!TryReadUInt64(pt, pen, "Slave", out ulong slave) || slave != lastingId) continue;
+
+                        TrySetProperty(pt, pen, "Slave", 0UL);
+                        TrySetProperty(pt, pen, "Checked", 0UL);
+                        TrySetProperty(pt, pen, "Away", false);
+                        TrySetProperty(pt, pen, "LoanUntil", double.NaN);
+                        TrySetProperty(pt, pen, "Borrower", 0UL);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+    }
+
+    static IEnumerable<object?> EnumeratePens(object board)
+    {
+        var bt = board.GetType();
+        if (bt.GetProperty("AllPens", AnyInstance)?.GetValue(board) is IEnumerable allPens)
+        {
+            var snapshot = new List<object?>();
+            foreach (var p in allPens) snapshot.Add(p);
+            return snapshot;
+        }
+
+        var fallback = new List<object?>();
+        if (bt.GetProperty("Desks", AnyInstance)?.GetValue(board) is IDictionary desks)
+        {
+            foreach (var desk in desks.Values)
+            {
+                if (desk == null) continue;
+                if (desk.GetType().GetProperty("Pens", AnyInstance)?.GetValue(desk) is not IEnumerable pens) continue;
+                foreach (var p in pens) fallback.Add(p);
+            }
+        }
+        return fallback;
+    }
+
+    static bool TryReadUInt64(Type type, object target, string name, out ulong value)
+    {
+        value = 0;
+        try
+        {
+            var prop = type.GetProperty(name, AnyInstance);
+            if (prop?.GetValue(target) is ulong u)
+            {
+                value = u;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        return false;
+    }
+
+    static bool TryReadBool(Type type, object target, string name, out bool value)
+    {
+        value = false;
+        try
+        {
+            var prop = type.GetProperty(name, AnyInstance);
+            if (prop?.GetValue(target) is bool b)
+            {
+                value = b;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        return false;
+    }
+
+    static bool TryReadDouble(Type type, object target, string name, out double value)
+    {
+        value = double.NaN;
+        try
+        {
+            var prop = type.GetProperty(name, AnyInstance);
+            if (prop?.GetValue(target) is double d)
+            {
+                value = d;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        return false;
+    }
+
+    static void TrySetProperty(Type type, object target, string name, object value)
+    {
+        try
+        {
+            var prop = type.GetProperty(name, AnyInstance);
+            if (prop is { CanWrite: true })
+                prop.SetValue(target, value);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 
     public OpenArmsSnapshot? ReadSnapshot(long currentDay)

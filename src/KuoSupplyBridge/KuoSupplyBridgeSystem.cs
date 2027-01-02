@@ -45,6 +45,7 @@ public sealed class KuoSupplyBridgeSystem :
     readonly BridgeEngine _engine;
     readonly Func<bool>? _ensureArmyPatch;
     readonly Func<bool>? _ensureSlavePatches;
+    readonly Func<bool>? _ensureFiefdomBuyPatch;
 
     readonly Dictionary<string, double> _lastFiefdomSlaveExportHour = new(StringComparer.OrdinalIgnoreCase);
     IReadOnlyList<SlaverRateEntry> _cachedSlaverRates = [];
@@ -67,13 +68,15 @@ public sealed class KuoSupplyBridgeSystem :
         BridgeSettings settings,
         Action<string> log,
         Func<bool>? ensureArmyPatch = null,
-        Func<bool>? ensureSlavePatches = null)
+        Func<bool>? ensureSlavePatches = null,
+        Func<bool>? ensureFiefdomBuyPatch = null)
     {
         _population = population;
         _settings = settings;
         _log = log;
         _ensureArmyPatch = ensureArmyPatch;
         _ensureSlavePatches = ensureSlavePatches;
+        _ensureFiefdomBuyPatch = ensureFiefdomBuyPatch;
         _supply = new SupplyLinesReflectionSink(log);
         _kuo = new KuoReflectionSource(population, _supply.FindNodeByName, log);
         _wasteland = new WastelandReflectionSink(log);
@@ -299,35 +302,45 @@ public sealed class KuoSupplyBridgeSystem :
             _log($"slave purchase at {nodeId}: -{removed:0.##} labour (anti-exploit)");
     }
 
-    void OnFiefdomCaravanSale(World world, string originTownKey, string destId, string itemRecord, int units, long price)
+    long OnFiefdomCaravanSale(World world, string originTownKey, string destId, string itemRecord, int units, long price)
     {
         _player.SetWorld(world);
         var cfg = BridgeConfigSnapshot.From(_settings);
-        if (!cfg.Enabled || !_supply.IsBound || !_supply.IsActive) return;
+        if (!cfg.Enabled || !_supply.IsBound || !_supply.IsActive) return price;
 
         string? destNodeId = ResolveSiteNodeId(destId);
-        if (string.IsNullOrEmpty(destNodeId)) return;
+        if (string.IsNullOrEmpty(destNodeId)) return price;
 
         int townNum = _fiefdom.ResolveTownNumber(world, originTownKey);
         var playerTown = townNum >= 0 ? world.Buildings.FindTown(townNum) : null;
         int ownerFaction = playerTown?.Owner ?? world.Player.Faction;
-        if (ownerFaction < 0) return;
+        if (ownerFaction < 0) return price;
 
-        // 1. Legitimate food caravan credit for SiegeRelief / SupplyCrisis (zero free money!).
-        if (units > 0 && SupplyLinesReflectionSink.IsFoodGood(_supply.ClassifyItemGood(itemRecord)))
+        string? goodKey = _supply.ClassifyItemGood(itemRecord);
+        long adjustedPrice = price;
+
+        // 1. Two-way Starsector goods economy: Supply Lines' native FiefdomLink already handles
+        //    outgoing caravan sales when registered (avoid double-counting); fallback activates only if absent.
+        if (units > 0 && !string.IsNullOrEmpty(goodKey))
+            adjustedPrice = _engine.HandleFiefdomCaravanSale(
+                cfg, destNodeId, goodKey, units, price,
+                nativeSupplyLinesHandlesSales: _fiefdom.HasSupplyLinesSaleHandler());
+
+        // 2. Legitimate food caravan credit for SiegeRelief / SupplyCrisis (zero free money!).
+        if (units > 0 && SupplyLinesReflectionSink.IsFoodGood(goodKey))
             _engine.RecordFoodDelivery(destNodeId, ownerFaction, units);
 
-        // 2. Explicit Mark-for-Sale slave exports ONLY at Slaver NPC towns (with 6h per-route cooldown).
+        // 3. Explicit Mark-for-Sale slave exports ONLY at Slaver NPC towns (with 6h per-route cooldown).
         if (!cfg.BridgeSlaveLabour || _engine.MarkedForSale.Count == 0 || !_supply.IsSlaverTown(destNodeId))
-            return;
+            return adjustedPrice;
 
         string routeKey = $"{originTownKey}|{destNodeId}";
         if (_lastFiefdomSlaveExportHour.TryGetValue(routeKey, out double lastExport) &&
             world.GameHours < lastExport + FiefdomExportCooldownHours)
-            return;
+            return adjustedPrice;
 
         var candidates = CollectExportCandidates(world, originTownKey, playerTown, townNum, ownerFaction);
-        if (candidates.Count == 0) return;
+        if (candidates.Count == 0) return adjustedPrice;
 
         int exported = 0;
         int maxTrip = Math.Clamp(cfg.MaxSlavesPerCaravanTrip, 1, 16);
@@ -372,6 +385,24 @@ public sealed class KuoSupplyBridgeSystem :
 
         if (exported > 0)
             _lastFiefdomSlaveExportHour[routeKey] = world.GameHours;
+
+        return adjustedPrice;
+    }
+
+    internal void OnFiefdomCaravanBought(World world, string destId, string itemRecord, int units)
+    {
+        _player.SetWorld(world);
+        var cfg = BridgeConfigSnapshot.From(_settings);
+        if (!cfg.Enabled || !cfg.BridgeFiefdomCaravanGoods || units <= 0 || !_supply.IsBound || !_supply.IsActive)
+            return;
+
+        string? destNodeId = ResolveSiteNodeId(destId);
+        if (string.IsNullOrEmpty(destNodeId)) return;
+
+        string? goodKey = _supply.ClassifyItemGood(itemRecord);
+        if (string.IsNullOrEmpty(goodKey)) return;
+
+        _engine.HandleFiefdomCaravanBuy(cfg, destNodeId, goodKey, units);
     }
 
     internal readonly record struct ExportCandidate(CharacterId Id, ulong LastingId, string Name, string CageSite);
@@ -669,6 +700,7 @@ public sealed class KuoSupplyBridgeSystem :
         _player.SetWorld(world);
         _openArms.SetWorld(world);
         _ensureSlavePatches?.Invoke();
+        _ensureFiefdomBuyPatch?.Invoke();
     }
 
     public void SlowWorld(World world)
@@ -688,6 +720,7 @@ public sealed class KuoSupplyBridgeSystem :
             BindAll();
             TryEnsureLateArmyPatch();
             _ensureSlavePatches?.Invoke();
+            _ensureFiefdomBuyPatch?.Invoke();
             var cfgInit = BridgeConfigSnapshot.From(_settings);
             _engine.StepHour(cfgInit, 1, currentDay);
             RefreshSlaverRatesCache(cfgInit);
@@ -797,7 +830,9 @@ public sealed class KuoSupplyBridgeSystem :
         $"Fiefdom: {_fiefdom.StatusText} | " +
         $"armyPatch={KuoReflectionSource.IsArmyPatchInstalled} | " +
         $"slavePatch={SlaveTradePatches.IsInstalled} | " +
-        $"openArmsSalePatch={OpenArmsSalePatch.IsInstalled}";
+        $"openArmsSalePatch={OpenArmsSalePatch.IsInstalled} | " +
+        $"fiefdomBuyPatch={FiefdomCaravanBuyPatch.IsInstalled} | " +
+        $"nativeFiefdomSales={_fiefdom.HasSupplyLinesSaleHandler()}";
 
     public string TestLinkReport()
     {
@@ -808,6 +843,7 @@ public sealed class KuoSupplyBridgeSystem :
             TryEnsureLateArmyPatch();
         }
         _ensureSlavePatches?.Invoke();
+        _ensureFiefdomBuyPatch?.Invoke();
         return FormatLinkStatus();
     }
 
@@ -817,7 +853,7 @@ public sealed class KuoSupplyBridgeSystem :
     public string StatusReport() =>
         $"{_engine.Summary()} | kuo={_kuo.StatusText} | supply={_supply.StatusText} (deep={_supply.HasDeepWorldHooks}, labour={_supply.HasLabourPricing}) | " +
         $"twr={_wasteland.StatusText} (contracts={_engine.ActiveContracts.Count}) | sr={_serviceRecord.StatusText} | " +
-        $"oa={_openArms.StatusText} | fiefdom={_fiefdom.StatusText} | armyPatch={KuoReflectionSource.IsArmyPatchInstalled} | slavePatch={SlaveTradePatches.IsInstalled} | openArmsSalePatch={OpenArmsSalePatch.IsInstalled}";
+        $"oa={_openArms.StatusText} | fiefdom={_fiefdom.StatusText} | armyPatch={KuoReflectionSource.IsArmyPatchInstalled} | slavePatch={SlaveTradePatches.IsInstalled} | openArmsSalePatch={OpenArmsSalePatch.IsInstalled} | fiefdomBuyPatch={FiefdomCaravanBuyPatch.IsInstalled}";
 
     public void Write(Stream stream) => _engine.Write(stream);
     public void Read(Stream stream) => _engine.Read(stream);

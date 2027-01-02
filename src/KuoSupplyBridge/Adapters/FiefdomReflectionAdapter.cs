@@ -6,8 +6,8 @@ namespace KuoSupplyBridge.Adapters;
 
 /// <summary>
 /// Zero-compile-dependency reflection adapter for <c>Fiefdom.FiefdomApi</c>:
-/// registers a caravan sale handler (always returning the original price unchanged) so
-/// Fiefdom food caravans earn legitimate SiegeRelief/SupplyCrisis credit and Fiefdom caravans
+/// registers a caravan sale handler so Fiefdom caravan goods feed Supply Lines with live
+/// scarcity/glut pricing, food caravans earn SiegeRelief/SupplyCrisis credit, and caravans
 /// arriving at Slaver NPC towns export ONLY captives explicitly marked "Mark for Sale".
 /// </summary>
 public sealed class FiefdomReflectionAdapter
@@ -17,7 +17,7 @@ public sealed class FiefdomReflectionAdapter
     const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
     readonly Action<string> _log;
-    readonly Action<World, string, string, string, int, long> _onCaravanSale;
+    readonly Func<World, string, string, string, int, long, long> _onCaravanSale;
 
     Type? _apiType;
     MethodInfo? _registerSaleMethod;
@@ -34,7 +34,7 @@ public sealed class FiefdomReflectionAdapter
 
     public FiefdomReflectionAdapter(
         Action<string> log,
-        Action<World, string, string, string, int, long> onCaravanSale)
+        Func<World, string, string, string, int, long, long> onCaravanSale)
     {
         _log = log;
         _onCaravanSale = onCaravanSale;
@@ -78,13 +78,14 @@ public sealed class FiefdomReflectionAdapter
             {
                 try
                 {
-                    _onCaravanSale(world, originTownKey ?? "", destId ?? "", itemRecord ?? "", units, price);
+                    long adjusted = _onCaravanSale(world, originTownKey ?? "", destId ?? "", itemRecord ?? "", units, price);
+                    return adjusted >= 0 ? adjusted : 0L;
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
                     _log($"fiefdom caravan callback error: {ex.GetType().Name}: {ex.Message}");
+                    return price;
                 }
-                return price; // Always preserve Fiefdom's item sale price.
             };
 
             _registerSaleMethod.Invoke(null, [HandlerId, _handlerDelegate]);
@@ -106,6 +107,32 @@ public sealed class FiefdomReflectionAdapter
     public void RetryBind()
     {
         if (!_bound) _triedBind = false;
+    }
+
+    /// <summary>
+    /// Detects whether PZA's Supply Lines has already registered its native <c>pza.supplylines</c>
+    /// caravan sale handler on <c>Fiefdom.FiefdomApi</c>, so KuoSupplyBridge does not double-add
+    /// stock or double-multiply payout prices.
+    /// </summary>
+    public bool HasSupplyLinesSaleHandler()
+    {
+        if (!_bound || _apiType == null) return false;
+        try
+        {
+            object? raw = _apiType.GetProperty("CaravanSaleHandlers", AnyStatic)?.GetValue(null)
+                          ?? _apiType.GetField("s_caravanSales", AnyStatic)?.GetValue(null);
+            if (raw is not Array arr) return false;
+
+            for (int i = 0; i < arr.Length; i++)
+            {
+                if (arr.GetValue(i) is System.Runtime.CompilerServices.ITuple t &&
+                    t.Length >= 1 &&
+                    string.Equals(t[0] as string, "pza.supplylines", StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        return false;
     }
 
     public int ResolveTownNumber(World world, string townKey)

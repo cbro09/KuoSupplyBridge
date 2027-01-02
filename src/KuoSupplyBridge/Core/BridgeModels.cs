@@ -166,6 +166,42 @@ public sealed class BridgeSettings
     [Setting("Max slaves per caravan trip", Server = true, Min = 1, Max = 16, Step = 1, Hint = "Maximum captives explicitly marked 'Mark for Sale' exported per Fiefdom caravan arrival at a Slaver NPC town.")]
     public int MaxSlavesPerCaravanTrip { get; set; } = 4;
 
+    [Setting("Bridge Fiefdom caravan goods", Server = true, Hint = "Feeds outgoing Fiefdom caravan sales (food, materials, iron, arms, contraband) into Supply Lines with live scarcity/glut pricing, and drains NPC town stock when Fiefdom caravans buy desired goods.")]
+    public bool BridgeFiefdomCaravanGoods { get; set; } = true;
+
+    [Setting("Fiefdom caravan price min mult", Server = true, Min = 0.20, Max = 1.00, Step = 0.05, Hint = "Lowest payout multiplier when a Fiefdom caravan dumps goods into a flooded town (prevents infinite money loops).")]
+    public double FiefdomCaravanPriceMinMult { get; set; } = 0.40;
+
+    [Setting("Fiefdom caravan price max mult", Server = true, Min = 1.00, Max = 3.00, Step = 0.10, Hint = "Highest payout multiplier when a Fiefdom caravan supplies a starved town.")]
+    public double FiefdomCaravanPriceMaxMult { get; set; } = 2.00;
+
+    [Setting("Mobilization materials per man", Server = true, Min = 0, Max = 2, Step = 0.02, Hint = "Supply Lines materials units drawn from the staging town per soldier marched.")]
+    public double MobilizationMaterialsPerMan { get; set; } = 0.06;
+
+    [Setting("Ambush materials drained", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Supply Lines materials units lost at the targeted town per KUO caravan ambush.")]
+    public double AmbushMaterialsDrain { get; set; } = 0.75;
+
+    [Setting("Wartime daily supply drain", Server = true, Hint = "Actively warring nations burn daily arms, materials, and iron upkeep across their live towns so wartime economies do not max out.")]
+    public bool WartimeDailySupplyDrain { get; set; } = true;
+
+    [Setting("Wartime daily arms drain", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Daily Supply Lines arms drained per active non-player town owned by a warring nation.")]
+    public double WartimeDailyArmsDrain { get; set; } = 1.5;
+
+    [Setting("Wartime daily materials drain", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Daily Supply Lines materials drained per active non-player town owned by a warring nation.")]
+    public double WartimeDailyMaterialsDrain { get; set; } = 1.0;
+
+    [Setting("Wartime daily iron drain", Server = true, Min = 0, Max = 10, Step = 0.25, Hint = "Daily Supply Lines iron drained per active non-player town owned by a warring nation.")]
+    public double WartimeDailyIronDrain { get; set; } = 1.0;
+
+    [Setting("Low-prosperity war exhaustion", Server = true, Hint = "Applies daily KUO war attrition (Warfare.AddLoss) to warring nations whose average Supply Lines prosperity score (food, materials, iron, arms) drops below threshold.")]
+    public bool LowProsperityWarExhaustion { get; set; } = true;
+
+    [Setting("Low-prosperity threshold", Server = true, Min = 0.1, Max = 0.8, Step = 0.05, Hint = "Average ProsperityScore below which a warring nation suffers daily supply-shortage war exhaustion.")]
+    public double LowProsperityAttritionThreshold { get; set; } = 0.45;
+
+    [Setting("Low-prosperity max men/day", Server = true, Min = 0, Max = 25, Step = 1, Hint = "Maximum KUO strength-men lost per day at ProsperityScore = 0 for a supply-starved warring nation.")]
+    public double LowProsperityMaxMenPerDay { get; set; } = 4.0;
+
     [Setting("Log daily summary", Server = true, Hint = "Writes a concise daily bridge telemetry line to the server log.")]
     public bool DailyLog { get; set; } = true;
 }
@@ -346,7 +382,19 @@ public sealed record BridgeConfigSnapshot(
     double LabourPerSlaveSold = 1.0,
     double SlavePriceMinMult = 0.50,
     double SlavePriceMaxMult = 2.00,
-    int MaxSlavesPerCaravanTrip = 4)
+    int MaxSlavesPerCaravanTrip = 4,
+    bool BridgeFiefdomCaravanGoods = true,
+    double FiefdomCaravanPriceMinMult = 0.40,
+    double FiefdomCaravanPriceMaxMult = 2.00,
+    double MobilizationMaterialsPerMan = 0.06,
+    double AmbushMaterialsDrain = 0.75,
+    bool WartimeDailySupplyDrain = true,
+    double WartimeDailyArmsDrain = 1.5,
+    double WartimeDailyMaterialsDrain = 1.0,
+    double WartimeDailyIronDrain = 1.0,
+    bool LowProsperityWarExhaustion = true,
+    double LowProsperityAttritionThreshold = 0.45,
+    double LowProsperityMaxMenPerDay = 4.0)
 {
     public static BridgeConfigSnapshot From(BridgeSettings s) => new(
         s.Enabled,
@@ -401,7 +449,19 @@ public sealed record BridgeConfigSnapshot(
         Math.Clamp(s.LabourPerSlaveSold, 0.25, 5.0),
         Math.Clamp(s.SlavePriceMinMult, 0.20, 1.00),
         Math.Clamp(s.SlavePriceMaxMult, 1.00, 3.00),
-        Math.Clamp(s.MaxSlavesPerCaravanTrip, 1, 16));
+        Math.Clamp(s.MaxSlavesPerCaravanTrip, 1, 16),
+        s.BridgeFiefdomCaravanGoods,
+        Math.Clamp(s.FiefdomCaravanPriceMinMult, 0.20, 1.00),
+        Math.Clamp(s.FiefdomCaravanPriceMaxMult, 1.00, 3.00),
+        Math.Clamp(s.MobilizationMaterialsPerMan, 0, 2),
+        Math.Clamp(s.AmbushMaterialsDrain, 0, 10),
+        s.WartimeDailySupplyDrain,
+        Math.Clamp(s.WartimeDailyArmsDrain, 0, 10),
+        Math.Clamp(s.WartimeDailyMaterialsDrain, 0, 10),
+        Math.Clamp(s.WartimeDailyIronDrain, 0, 10),
+        s.LowProsperityWarExhaustion,
+        Math.Clamp(s.LowProsperityAttritionThreshold, 0.1, 0.8),
+        Math.Clamp(s.LowProsperityMaxMenPerDay, 0, 25));
 }
 
 public sealed class BridgeStats
@@ -438,6 +498,15 @@ public sealed class BridgeStats
     public long SlavesSoldToLabour;
     public long FiefdomSlavesExported;
     public long SlaveMarketCatsDelta;
+    public long FiefdomGoodsSoldToSupply;
+    public double FiefdomGoodsUnitsFed;
+    public long FiefdomCaravanCatsDelta;
+    public long FiefdomGoodsBoughtFromSupply;
+    public double FiefdomGoodsUnitsDrained;
+    public long WartimeDailyDrainTicks;
+    public double WartimeDailyGoodsDrained;
+    public long LowProsperityAttritionTicks;
+    public double LowProsperityAttritionMen;
     public long Errors;
 }
 
@@ -484,6 +553,7 @@ public interface ISupplySink
     double RemoveStock(string nodeId, string good, double amount) => 0;
     double RecordPlayerTradeMoney(string nodeId, double catsDelta) => 0;
     double GetLabourPriceMultiplier(string nodeId) => 1.0;
+    double GetGoodPriceMultiplier(string nodeId, string goodKey) => 1.0;
     bool IsSlaverTown(string nodeId) => false;
     string? ClassifyItemGood(string itemRecordId) => null;
     IReadOnlyList<SlaverRateEntry> GetSlaverMarketRates(double minMult, double maxMult) => [];

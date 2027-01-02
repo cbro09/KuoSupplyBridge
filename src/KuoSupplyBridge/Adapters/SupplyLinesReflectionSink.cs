@@ -25,6 +25,7 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
     MethodInfo? _tryConsumeMethod;
     MethodInfo? _recordEventMethod;
     MethodInfo? _goodOfMethod;
+    MethodInfo? _apiPriceMultiplierMethod;
 
     // Optional deep SupplyWorld hooks (for SetBesieged, ApplyRaidShock, RaiderHome, road hazard, labour pricing)
     FieldInfo? _worldField;
@@ -38,6 +39,7 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
     MethodInfo? _priceMultiplierMethod;
     MethodInfo? _capMethod;
     FieldInfo? _nodeStockField;
+    Type? _goodType;
     object? _labourGoodValue;
     int _labourGoodIndex = -1;
     PropertyInfo? _nodesProp;
@@ -106,6 +108,7 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
             _recordEventMethod = _apiType.GetMethod("RecordEvent", AnyStatic,
                 [typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(double)]);
             _goodOfMethod = _apiType.GetMethod("GoodOf", AnyStatic, [typeof(string)]);
+            _apiPriceMultiplierMethod = _apiType.GetMethod("PriceMultiplier", AnyStatic, [typeof(string), typeof(string)]);
 
             if (_activeProp == null || _addTreasuryMethod == null || _tryConsumeMethod == null || _recordEventMethod == null)
             {
@@ -131,14 +134,17 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
                 _roadsProp = wt.GetProperty("Roads", AnyInstance);
                 _nodeStockField = nodeType.GetField("Stock", AnyInstance);
 
-                // Resolve PZA.SupplyLines.Good.Labour & SupplyWorld.PriceMultiplier(Node, Good) + Cap(Node, Good)
-                var goodType = wt.Assembly.GetType("PZA.SupplyLines.Good");
-                if (goodType != null && goodType.IsEnum && Enum.TryParse(goodType, "Labour", ignoreCase: true, out var labourVal))
+                // Resolve PZA.SupplyLines.Good & SupplyWorld.PriceMultiplier(Node, Good) + Cap(Node, Good)
+                _goodType = wt.Assembly.GetType("PZA.SupplyLines.Good");
+                if (_goodType != null && _goodType.IsEnum)
                 {
-                    _labourGoodValue = labourVal;
-                    _labourGoodIndex = Convert.ToInt32(labourVal);
-                    _priceMultiplierMethod = wt.GetMethod("PriceMultiplier", AnyInstance, [nodeType, goodType]);
-                    _capMethod = wt.GetMethod("Cap", AnyInstance, [nodeType, goodType]);
+                    _priceMultiplierMethod = wt.GetMethod("PriceMultiplier", AnyInstance, [nodeType, _goodType]);
+                    _capMethod = wt.GetMethod("Cap", AnyInstance, [nodeType, _goodType]);
+                    if (Enum.TryParse(_goodType, "Labour", ignoreCase: true, out var labourVal))
+                    {
+                        _labourGoodValue = labourVal;
+                        _labourGoodIndex = Convert.ToInt32(labourVal);
+                    }
                 }
 
                 _hasDeep = _setBesiegedMethod != null && _applyRaidShockMethod != null;
@@ -366,6 +372,46 @@ public sealed class SupplyLinesReflectionSink : ISupplySink
         {
             var node = _findNodeMethod!.Invoke(world, [nodeId]);
             return node == null ? 1.0 : ComputeLabourMultiplier(world, node);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return 1.0;
+        }
+    }
+
+    public double GetGoodPriceMultiplier(string nodeId, string goodKey)
+    {
+        if (!_bound || string.IsNullOrWhiteSpace(nodeId) || string.IsNullOrWhiteSpace(goodKey) ||
+            string.Equals(goodKey, "labour", StringComparison.OrdinalIgnoreCase))
+            return 1.0;
+
+        if (_apiPriceMultiplierMethod != null)
+        {
+            try
+            {
+                var apiRes = _apiPriceMultiplierMethod.Invoke(null, [nodeId, goodKey]);
+                if (apiRes is double ad && double.IsFinite(ad) && ad > 0)
+                    return ad;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+
+        if (_priceMultiplierMethod == null || _goodType == null || _findNodeMethod == null ||
+            _worldField?.GetValue(null) is not { } world)
+            return 1.0;
+
+        string enumName = goodKey.StartsWith("food.", StringComparison.OrdinalIgnoreCase)
+            ? goodKey.Substring(5)
+            : goodKey;
+        if (!Enum.TryParse(_goodType, enumName, ignoreCase: true, out var goodVal) || goodVal == null)
+            return 1.0;
+
+        try
+        {
+            var node = _findNodeMethod.Invoke(world, [nodeId]);
+            if (node == null) return 1.0;
+            var res = _priceMultiplierMethod.Invoke(world, [node, goodVal]);
+            return res is double d && double.IsFinite(d) && d > 0 ? d : 1.0;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

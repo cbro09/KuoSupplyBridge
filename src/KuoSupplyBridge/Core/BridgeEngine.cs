@@ -8,7 +8,7 @@ namespace KuoSupplyBridge.Core;
 /// </summary>
 public sealed class BridgeEngine
 {
-    public const int SaveFormatVersion = 7;
+    public const int SaveFormatVersion = 8;
     public const string WastelandSource = "KuoSupplyBridge";
 
     readonly IKuoSource _kuo;
@@ -440,11 +440,14 @@ public sealed class BridgeEngine
             // 9. Open Arms slave work hours -> Supply Lines labour + rebellions -> TWR Squad History
             HandleOpenArms(cfg, currentDay, nodes);
 
-            // 10. Daily starvation -> KUO war exhaustion (once per game day)
-            if (cfg.FamineWarExhaustion && currentDay > 0 && currentDay != _lastAttritionDay)
+            // 10. Daily supply/war upkeep & exhaustion (once per game day)
+            if (currentDay > 0 && currentDay != _lastAttritionDay &&
+                (cfg.FamineWarExhaustion || cfg.WartimeDailySupplyDrain || cfg.LowProsperityWarExhaustion))
             {
                 _lastAttritionDay = currentDay;
-                ApplyDailyFamineAttrition(cfg);
+                if (cfg.FamineWarExhaustion) ApplyDailyFamineAttrition(cfg);
+                if (cfg.WartimeDailySupplyDrain) ApplyDailyWartimeDrain(cfg);
+                if (cfg.LowProsperityWarExhaustion) ApplyDailyLowProsperityAttrition(cfg);
             }
 
             Stats.Steps++;
@@ -530,11 +533,14 @@ public sealed class BridgeEngine
 
             double foodDrain = Math.Round(cfg.AmbushFoodDrain * hits, 3);
             double armsDrain = Math.Round(cfg.AmbushArmsDrain * hits, 3);
+            double matsDrain = Math.Round(cfg.AmbushMaterialsDrain * hits, 3);
             double drained = 0;
             if (foodDrain > 0 && _supply.TryConsume(p.TownNodeId, "food", foodDrain, "kuo_ambush"))
                 drained += foodDrain;
             if (armsDrain > 0 && _supply.TryConsume(p.TownNodeId, "arms", armsDrain, "kuo_ambush"))
                 drained += armsDrain;
+            if (matsDrain > 0 && _supply.TryConsume(p.TownNodeId, "materials", matsDrain, "kuo_ambush"))
+                drained += matsDrain;
 
             Stats.AmbushDisruptions += hits;
             Stats.AmbushGoodsDrained += drained;
@@ -610,6 +616,115 @@ public sealed class BridgeEngine
         }
     }
 
+    double DrainGoodAllowPartial(string nodeId, string good, double amount, string reason)
+    {
+        if (amount <= 0) return 0;
+        if (_supply.TryConsume(nodeId, good, amount, reason))
+            return amount;
+        double removed = _supply.RemoveStock(nodeId, good, amount);
+        return removed > 0 ? removed : 0;
+    }
+
+    void ApplyDailyWartimeDrain(BridgeConfigSnapshot cfg)
+    {
+        if (cfg.WartimeDailyArmsDrain <= 0 && cfg.WartimeDailyMaterialsDrain <= 0 && cfg.WartimeDailyIronDrain <= 0)
+            return;
+
+        var warring = _kuo.GetWarringNations();
+        if (warring.Count == 0) return;
+
+        var nodes = _supply.GetNodes();
+        if (nodes.Count == 0) return;
+
+        foreach (var nation in warring)
+        {
+            var factions = _kuo.GetFactionsForNation(nation);
+            if (factions.Count == 0) continue;
+
+            double nationDrained = 0;
+            string sampleNode = "";
+            string sampleFaction = "";
+
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var n = nodes[i];
+                if (!n.Active || n.IsPlayerBase || !factions.Contains(n.HolderFaction)) continue;
+
+                if (string.IsNullOrEmpty(sampleNode))
+                {
+                    sampleNode = n.NodeId;
+                    sampleFaction = n.HolderFaction;
+                }
+
+                nationDrained += DrainGoodAllowPartial(n.NodeId, "arms", cfg.WartimeDailyArmsDrain, "kuo_wartime_upkeep");
+                nationDrained += DrainGoodAllowPartial(n.NodeId, "materials", cfg.WartimeDailyMaterialsDrain, "kuo_wartime_upkeep");
+                nationDrained += DrainGoodAllowPartial(n.NodeId, "iron", cfg.WartimeDailyIronDrain, "kuo_wartime_upkeep");
+            }
+
+            if (nationDrained <= 0) continue;
+
+            Stats.WartimeDailyDrainTicks++;
+            Stats.WartimeDailyGoodsDrained += nationDrained;
+            if (cfg.LogEventsToLedger && _supply.RecordEvent("kuo_wartime_upkeep", sampleNode, "", sampleFaction, "arms", nationDrained))
+                Stats.LedgerEventsEmitted++;
+        }
+    }
+
+    void ApplyDailyLowProsperityAttrition(BridgeConfigSnapshot cfg)
+    {
+        if (cfg.LowProsperityMaxMenPerDay <= 0 || cfg.LowProsperityAttritionThreshold <= 0) return;
+
+        var warring = _kuo.GetWarringNations();
+        if (warring.Count == 0) return;
+
+        var nodes = _supply.GetNodes();
+        if (nodes.Count == 0) return;
+
+        foreach (var nation in warring)
+        {
+            var factions = _kuo.GetFactionsForNation(nation);
+            if (factions.Count == 0) continue;
+
+            double prospSum = 0;
+            int count = 0;
+            double minProsp = double.MaxValue;
+            string minProspNode = "";
+            string minProspFaction = "";
+
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var n = nodes[i];
+                if (!n.Active || n.IsPlayerBase || !factions.Contains(n.HolderFaction)) continue;
+
+                double prosp = Math.Clamp(double.IsFinite(n.ProsperityScore) ? n.ProsperityScore : 0.5, 0.0, 1.25);
+                prospSum += prosp;
+                count++;
+                if (prosp < minProsp)
+                {
+                    minProsp = prosp;
+                    minProspNode = n.NodeId;
+                    minProspFaction = n.HolderFaction;
+                }
+            }
+
+            if (count == 0) continue;
+            double avgProsp = prospSum / count;
+            if (avgProsp >= cfg.LowProsperityAttritionThreshold) continue;
+
+            double severity = Math.Clamp((cfg.LowProsperityAttritionThreshold - avgProsp) / cfg.LowProsperityAttritionThreshold, 0.0, 1.0);
+            double wantMen = Math.Round(cfg.LowProsperityMaxMenPerDay * severity, 2);
+            if (wantMen <= 0) continue;
+
+            double applied = _kuo.ApplyNationAttrition(nation, wantMen);
+            if (applied <= 0) continue;
+
+            Stats.LowProsperityAttritionTicks++;
+            Stats.LowProsperityAttritionMen += applied;
+            if (cfg.LogEventsToLedger && _supply.RecordEvent("kuo_supply_attrition", minProspNode, "", minProspFaction, "arms", applied))
+                Stats.LedgerEventsEmitted++;
+        }
+    }
+
     public double ComputeArmyMultiplier(BridgeConfigSnapshot cfg, string nationKey)
     {
         if (!cfg.Enabled || !cfg.ScaleArmiesBySupply) return 1.0;
@@ -633,7 +748,7 @@ public sealed class BridgeEngine
                 double fed = Math.Clamp(double.IsFinite(n.Fed) ? n.Fed : 1.0, 0.0, 1.25);
                 // Supply Lines ProsperityScore is typically ~0..1 (higher = healthier). Clamp safely.
                 double prosp = Math.Clamp(double.IsFinite(n.ProsperityScore) ? n.ProsperityScore : 0.5, 0.0, 1.25);
-                sum += 0.65 * fed + 0.35 * prosp;
+                sum += 0.55 * fed + 0.45 * prosp;
                 count++;
             }
 
@@ -687,6 +802,10 @@ public sealed class BridgeEngine
             if (armsCost > 0 && _supply.TryConsume(stagingNode, "arms", armsCost, "kuo_mobilize"))
                 Stats.MobilizationGoodsSpent += armsCost;
 
+            double matsCost = men * cfg.MobilizationMaterialsPerMan * scale;
+            if (matsCost > 0 && _supply.TryConsume(stagingNode, "materials", matsCost, "kuo_mobilize"))
+                Stats.MobilizationGoodsSpent += matsCost;
+
             Stats.MobilizationsCharged++;
         }
 
@@ -721,11 +840,13 @@ public sealed class BridgeEngine
         double mult = cfg.SiegeHourlyDrainScale * steps;
         double foodDrain = Math.Round(Math.Clamp(men * 0.02, 0.25, 4.0) * mult, 3);
         double armsDrain = Math.Round(Math.Clamp(men * 0.01, 0.10, 2.0) * mult, 3);
+        double matsDrain = Math.Round(Math.Clamp(men * 0.01, 0.10, 2.0) * mult, 3);
         double medsDrain = Math.Round(Math.Clamp(men * 0.005, 0.05, 1.0) * mult, 3);
 
         double drained = 0;
         if (_supply.TryConsume(a.TownNodeId, "food", foodDrain, "kuo_siege")) drained += foodDrain;
         if (_supply.TryConsume(a.TownNodeId, "arms", armsDrain, "kuo_siege")) drained += armsDrain;
+        if (_supply.TryConsume(a.TownNodeId, "materials", matsDrain, "kuo_siege")) drained += matsDrain;
         if (_supply.TryConsume(a.TownNodeId, "meds", medsDrain, "kuo_siege")) drained += medsDrain;
 
         if (drained > 0)
@@ -1885,6 +2006,66 @@ public sealed class BridgeEngine
         return (Math.Round(mult, 2), paid, labourAdded);
     }
 
+    public long HandleFiefdomCaravanSale(
+        BridgeConfigSnapshot cfg,
+        string destNodeId,
+        string? goodKey,
+        int units,
+        long basePrice,
+        bool nativeSupplyLinesHandlesSales = false)
+    {
+        if (nativeSupplyLinesHandlesSales ||
+            !cfg.Enabled || !cfg.BridgeFiefdomCaravanGoods ||
+            string.IsNullOrWhiteSpace(destNodeId) || string.IsNullOrWhiteSpace(goodKey) ||
+            units <= 0 || !_supply.IsBound || !_supply.IsActive ||
+            string.Equals(goodKey, "labour", StringComparison.OrdinalIgnoreCase))
+            return basePrice;
+
+        int safeUnits = Math.Min(units, 1000);
+
+        // Query live scarcity/glut multiplier BEFORE adding the cargo so glutted towns pay less.
+        double rawMult = _supply.GetGoodPriceMultiplier(destNodeId, goodKey);
+        if (!double.IsFinite(rawMult) || rawMult <= 0) rawMult = 1.0;
+        double mult = Math.Clamp(rawMult, cfg.FiefdomCaravanPriceMinMult, cfg.FiefdomCaravanPriceMaxMult);
+
+        long safeBase = Math.Max(0L, basePrice);
+        long adjusted = safeBase > 0 ? Math.Max(1L, (long)Math.Round(safeBase * mult)) : 0L;
+        long delta = adjusted - safeBase;
+
+        double added = _supply.AddStock(destNodeId, goodKey, safeUnits);
+        Stats.FiefdomGoodsSoldToSupply++;
+        if (added > 0) Stats.FiefdomGoodsUnitsFed += added;
+        Stats.FiefdomCaravanCatsDelta += delta;
+
+        if (cfg.LogEventsToLedger && _supply.RecordEvent("kuo_fiefdom_sale", destNodeId, "", "", goodKey, added > 0 ? added : safeUnits))
+            Stats.LedgerEventsEmitted++;
+
+        return adjusted;
+    }
+
+    public double HandleFiefdomCaravanBuy(
+        BridgeConfigSnapshot cfg,
+        string destNodeId,
+        string? goodKey,
+        int units)
+    {
+        if (!cfg.Enabled || !cfg.BridgeFiefdomCaravanGoods ||
+            string.IsNullOrWhiteSpace(destNodeId) || string.IsNullOrWhiteSpace(goodKey) ||
+            units <= 0 || !_supply.IsBound || !_supply.IsActive ||
+            string.Equals(goodKey, "labour", StringComparison.OrdinalIgnoreCase))
+            return 0;
+
+        int safeUnits = Math.Min(units, 1000);
+        double removed = _supply.RemoveStock(destNodeId, goodKey, safeUnits);
+        Stats.FiefdomGoodsBoughtFromSupply++;
+        if (removed > 0) Stats.FiefdomGoodsUnitsDrained += removed;
+
+        if (cfg.LogEventsToLedger && _supply.RecordEvent("kuo_fiefdom_buy", destNodeId, "", "", goodKey, removed > 0 ? removed : safeUnits))
+            Stats.LedgerEventsEmitted++;
+
+        return removed;
+    }
+
     public string Summary() =>
         $"KuoSupplyBridge: {(_kuo.IsBound ? "KUO ok" : "KUO missing")} | " +
         $"{(_supply.IsBound ? (_supply.HasDeepWorldHooks ? "SupplyLines ok (deep)" : "SupplyLines ok (public-api)") : "SupplyLines missing")} | " +
@@ -1896,6 +2077,8 @@ public sealed class BridgeEngine
         $"twrReports={Stats.WastelandReports}, contracts={_contracts.Count} (+{Stats.ContractsCompleted}/{Stats.ContractCatsPaid}c, merit={Stats.CareerMeritAwarded}, retal={Stats.RetaliationsApplied}), " +
         $"outlaws={Stats.OutlawCampsCleared} (npc={Stats.OutlawNpcStrikes}), diplo={Stats.DiplomacyEvents}, sr={Stats.ServiceRecordBattles}, oa={Stats.OpenArmsLabourUnits:0}L/{Stats.OpenArmsRebellions}R, " +
         $"slaves={Stats.SlavesSoldToLabour} (fiefdom={Stats.FiefdomSlavesExported}, marked={_markedForSale.Count}, net={Stats.SlaveMarketCatsDelta:+#;-#;0}c), " +
+        $"caravan=+{Stats.FiefdomGoodsUnitsFed:0.0}/-{Stats.FiefdomGoodsUnitsDrained:0.0}g ({Stats.FiefdomGoodsSoldToSupply}s/{Stats.FiefdomGoodsBoughtFromSupply}b, net={Stats.FiefdomCaravanCatsDelta:+#;-#;0}c), " +
+        $"wartime={Stats.WartimeDailyGoodsDrained:0.0}g/{Stats.LowProsperityAttritionMen:0.0}m, " +
         $"ledger={Stats.LedgerEventsEmitted}, errors={Stats.Errors}";
 
     public void Write(Stream stream)
@@ -1996,6 +2179,16 @@ public sealed class BridgeEngine
         w.Write(Stats.SlavesSoldToLabour);
         w.Write(Stats.FiefdomSlavesExported);
         w.Write(Stats.SlaveMarketCatsDelta);
+        // v8 fields (Starsector two-way caravan goods economy + wartime daily drains/attrition)
+        w.Write(Stats.FiefdomGoodsSoldToSupply);
+        w.Write(Stats.FiefdomGoodsUnitsFed);
+        w.Write(Stats.FiefdomCaravanCatsDelta);
+        w.Write(Stats.FiefdomGoodsBoughtFromSupply);
+        w.Write(Stats.FiefdomGoodsUnitsDrained);
+        w.Write(Stats.WartimeDailyDrainTicks);
+        w.Write(Stats.WartimeDailyGoodsDrained);
+        w.Write(Stats.LowProsperityAttritionTicks);
+        w.Write(Stats.LowProsperityAttritionMen);
     }
 
     public void Read(Stream stream)
@@ -2166,6 +2359,23 @@ public sealed class BridgeEngine
             Stats.SlavesSoldToLabour = Math.Max(0L, r.ReadInt64());
             Stats.FiefdomSlavesExported = Math.Max(0L, r.ReadInt64());
             Stats.SlaveMarketCatsDelta = r.ReadInt64();
+        }
+
+        if (ver >= 8)
+        {
+            Stats.FiefdomGoodsSoldToSupply = Math.Max(0L, r.ReadInt64());
+            double fedUnits = r.ReadDouble();
+            Stats.FiefdomGoodsUnitsFed = double.IsFinite(fedUnits) && fedUnits >= 0 ? fedUnits : 0;
+            Stats.FiefdomCaravanCatsDelta = r.ReadInt64();
+            Stats.FiefdomGoodsBoughtFromSupply = Math.Max(0L, r.ReadInt64());
+            double drainedUnits = r.ReadDouble();
+            Stats.FiefdomGoodsUnitsDrained = double.IsFinite(drainedUnits) && drainedUnits >= 0 ? drainedUnits : 0;
+            Stats.WartimeDailyDrainTicks = Math.Max(0L, r.ReadInt64());
+            double wtDrained = r.ReadDouble();
+            Stats.WartimeDailyGoodsDrained = double.IsFinite(wtDrained) && wtDrained >= 0 ? wtDrained : 0;
+            Stats.LowProsperityAttritionTicks = Math.Max(0L, r.ReadInt64());
+            double lpMen = r.ReadDouble();
+            Stats.LowProsperityAttritionMen = double.IsFinite(lpMen) && lpMen >= 0 ? lpMen : 0;
         }
 
         _loadedFromSave = true;

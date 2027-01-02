@@ -15,7 +15,7 @@ namespace KuoSupplyBridge;
 public sealed class KuoSupplyBridgeMod : IMod
 {
     public const string Id = "cb.kuosupplybridge";
-    public const string VersionString = "0.5.0";
+    public const string VersionString = "0.6.0";
     static volatile KuoSupplyBridgeSystem? s_current;
 
     public void Initialize(ModContext context)
@@ -45,19 +45,25 @@ public sealed class KuoSupplyBridgeMod : IMod
             return vanilla || openArms;
         }
 
+        bool EnsureFiefdomBuyPatch() => FiefdomCaravanBuyPatch.TryInstall(
+            context.Harmony,
+            (world, destId, itemRecord, units) => s_current?.OnFiefdomCaravanBought(world, destId, itemRecord, units),
+            context.Log);
+
         context.AddSystem(
             KuoSupplyBridgeSystem.SystemName,
             b =>
             {
-                var sys = new KuoSupplyBridgeSystem(b.Data, settings, context.Log, EnsureArmyPatch, EnsureSlavePatches);
+                var sys = new KuoSupplyBridgeSystem(b.Data, settings, context.Log, EnsureArmyPatch, EnsureSlavePatches, EnsureFiefdomBuyPatch);
                 s_current = sys;
                 return sys;
             },
             SystemAnchor.End);
 
-        // Optional Harmony patches (fail closed if KUO / Open Arms are missing or signatures change).
+        // Optional Harmony patches (fail closed if KUO / Open Arms / Fiefdom are missing or signatures change).
         EnsureArmyPatch();
         EnsureSlavePatches();
+        EnsureFiefdomBuyPatch();
 
         context.AddConsoleCommand(
             "kuobridge",

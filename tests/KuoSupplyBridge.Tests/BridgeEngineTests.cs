@@ -339,12 +339,13 @@ public sealed class BridgeEngineTests
         supply.Nodes.Add(new SupplyNodeSnapshot("town:squin", "shek_kingdom", Active: true, IsPlayerBase: false, Fed: 0.95, ProsperityScore: 0.8, 30, 15));
         supply.Nodes.Add(new SupplyNodeSnapshot("town:heng", "traders_guild", Active: true, IsPlayerBase: false, Fed: 0.05, ProsperityScore: 0.2, 50, 10));
 
+        var famineOnlyCfg = DefaultCfg() with { LowProsperityWarExhaustion = false };
         // Seed day 1
-        engine.StepHour(DefaultCfg(), 1, currentDay: 1);
+        engine.StepHour(famineOnlyCfg, 1, currentDay: 1);
         // Day 2 hour 1 -> triggers once for starving warring "hn" only
-        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        engine.StepHour(famineOnlyCfg, 1, currentDay: 2);
         // Day 2 hour 2 -> must NOT apply twice on same day
-        engine.StepHour(DefaultCfg(), 1, currentDay: 2);
+        engine.StepHour(famineOnlyCfg, 1, currentDay: 2);
 
         Assert.Single(kuo.AttritionCalls);
         Assert.Equal("hn", kuo.AttritionCalls[0].Nation);
@@ -358,12 +359,12 @@ public sealed class BridgeEngineTests
         ms.Position = 0;
         var reloaded = new BridgeEngine(kuo, supply);
         reloaded.Read(ms);
-        reloaded.StepHour(DefaultCfg(), 1, currentDay: 2);
-        reloaded.StepHour(DefaultCfg(), 1, currentDay: 2);
+        reloaded.StepHour(famineOnlyCfg, 1, currentDay: 2);
+        reloaded.StepHour(famineOnlyCfg, 1, currentDay: 2);
         Assert.Single(kuo.AttritionCalls);
 
         // Toggle off on day 3 -> must NOT apply
-        var disabledCfg = DefaultCfg() with { FamineWarExhaustion = false };
+        var disabledCfg = famineOnlyCfg with { FamineWarExhaustion = false };
         reloaded.StepHour(disabledCfg, 1, currentDay: 3);
         Assert.Single(kuo.AttritionCalls);
     }
@@ -424,9 +425,10 @@ public sealed class BridgeEngineTests
         Assert.True(supply.RoadRiskByNode["town:stack"] >= 2);
         Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "food" && Math.Abs(c.Amount - 1.5) < 0.001 && c.Reason == "kuo_ambush");
         Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "arms" && Math.Abs(c.Amount - 0.75) < 0.001 && c.Reason == "kuo_ambush");
-        Assert.Contains(supply.Events, e => e.Key == "kuo_ambush" && e.Node == "town:stack" && Math.Abs(e.Amount - 2.25) < 0.001);
+        Assert.Contains(supply.Consumed, c => c.Node == "town:stack" && c.Good == "materials" && Math.Abs(c.Amount - 0.75) < 0.001 && c.Reason == "kuo_ambush");
+        Assert.Contains(supply.Events, e => e.Key == "kuo_ambush" && e.Node == "town:stack" && Math.Abs(e.Amount - 3.0) < 0.001);
         Assert.Equal(1, engine.Stats.AmbushDisruptions);
-        Assert.Equal(2.25, engine.Stats.AmbushGoodsDrained, 3);
+        Assert.Equal(3.0, engine.Stats.AmbushGoodsDrained, 3);
     }
 
     [Fact]
@@ -1653,9 +1655,9 @@ public sealed class BridgeEngineTests
     }
 
     [Fact]
-    public void MeitouManifest_HasVersion050_AndLowercaseFiefdomLoadAfter()
+    public void MeitouManifest_HasVersion060_AndLowercaseFiefdomLoadAfter()
     {
-        Assert.Equal("0.5.0", KuoSupplyBridgeMod.VersionString);
+        Assert.Equal("0.6.0", KuoSupplyBridgeMod.VersionString);
 
         string manifestPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "KuoSupplyBridge", "meitou.json"));
@@ -1663,7 +1665,7 @@ public sealed class BridgeEngineTests
 
         using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
         var root = doc.RootElement;
-        Assert.Equal("0.5.0", root.GetProperty("version").GetString());
+        Assert.Equal("0.6.0", root.GetProperty("version").GetString());
 
         var loadAfter = root.GetProperty("loadAfter").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Contains("fiefdom", loadAfter);
